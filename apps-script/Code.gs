@@ -1,7 +1,12 @@
 /**
  * Google Apps Script Web App for Job Application Tracker
- * Paste into Extensions -> Apps Script in your Google Sheet, then Deploy -> New deployment -> Web app
- * Execute as: Me | Who has access: Anyone
+ *
+ * Setup:
+ * 1. Extensions -> Apps Script in your Google Sheet, paste this file.
+ * 2. (Recommended) Project Settings -> Script properties -> add TOKEN = <a long random string>.
+ *    Enter the same token in the app's Sync dialog. If TOKEN is not set, requests are not checked.
+ * 3. Deploy -> New deployment -> Web app. Execute as: Me | Who has access: Anyone.
+ * 4. Copy the URL ending in /exec into the app. Redeploy a NEW VERSION after editing this file.
  */
 
 const SHEETS = {
@@ -10,160 +15,212 @@ const SHEETS = {
   LISTS: "Lists"
 };
 
-function doGet() {
-  try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const apps = readApplications(ss.getSheetByName(SHEETS.APPS));
-    const profile = readProfile(ss.getSheetByName(SHEETS.PROFILE));
-    const stages = readStages(ss.getSheetByName(SHEETS.LISTS));
+const APP_HEADERS = [
+  "List ID", "Portal ID", "Company", "Role Name", "Tags", "Location", "Work Mode", "Source",
+  "Referral Status", "Referrer Contact", "Referral Follow-Up", "Date Applied", "Status", "Priority",
+  "Expected CTC (LPA)", "Offered CTC (LPA)", "HR Contact", "Follow-Up Date", "Days", "Job URL", "Notes"
+];
+const APP_COLS = APP_HEADERS.length; // 21
 
-    return jsonResponse({ status: "success", stages, profile, applications: apps });
+const PROFILE_FIELDS = [
+  ["currentRole", "Current Role Name"],
+  ["currentCompany", "Current Company"],
+  ["currentCtc", "Current CTC (LPA)"],
+  ["currentLocation", "Current Location"],
+  ["expectedRoles", "Expected Role(s)"],
+  ["expectedCompanies", "Expected Companies"],
+  ["expectedCtc", "Expected CTC (LPA)"],
+  ["linkedinUrl", "LinkedIn URL"],
+  ["githubUrl", "GitHub URL"],
+  ["email", "Email"],
+  ["resumeUrl", "Resume URL"]
+];
+const NUMERIC_PROFILE = { currentCtc: true, expectedCtc: true };
+
+function doGet(e) {
+  try {
+    if (!isAuthorized((e && e.parameter && e.parameter.token) || "")) {
+      return jsonResponse({ status: "error", message: "Unauthorized: token missing or wrong" });
+    }
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    return jsonResponse({
+      status: "success",
+      stages: readStages(ss.getSheetByName(SHEETS.LISTS)),
+      profile: readProfile(ss.getSheetByName(SHEETS.PROFILE)),
+      applications: readApplications(ss.getSheetByName(SHEETS.APPS))
+    });
   } catch (err) {
     return jsonResponse({ status: "error", message: String(err) });
   }
 }
 
 function doPost(e) {
+  const lock = LockService.getScriptLock();
   try {
+    if (!e || !e.postData || !e.postData.contents) {
+      return jsonResponse({ status: "error", message: "Empty request body" });
+    }
     const payload = JSON.parse(e.postData.contents);
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!isAuthorized(payload.token || "")) {
+      return jsonResponse({ status: "error", message: "Unauthorized: token missing or wrong" });
+    }
+    if (!lock.tryLock(20000)) {
+      return jsonResponse({ status: "error", message: "Sheet is busy, try again" });
+    }
 
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
     if (Array.isArray(payload.stages)) {
-      writeStages(ss.getSheetByName(SHEETS.LISTS), payload.stages);
+      writeStages(getOrCreateSheet(ss, SHEETS.LISTS, ["Stages"]), payload.stages);
     }
     if (payload.profile && typeof payload.profile === "object") {
-      writeProfile(ss.getSheetByName(SHEETS.PROFILE), payload.profile);
+      writeProfile(getOrCreateSheet(ss, SHEETS.PROFILE, ["Field", "Value"]), payload.profile);
     }
     if (Array.isArray(payload.applications)) {
-      writeApplications(ss.getSheetByName(SHEETS.APPS), payload.applications);
+      writeApplications(getOrCreateSheet(ss, SHEETS.APPS, APP_HEADERS), payload.applications);
     }
-
+    SpreadsheetApp.flush();
     return jsonResponse({ status: "success" });
   } catch (err) {
     return jsonResponse({ status: "error", message: String(err) });
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
   }
 }
 
+function isAuthorized(token) {
+  const expected = PropertiesService.getScriptProperties().getProperty("TOKEN");
+  if (!expected) return true; // backward compatible: no token configured
+  return String(token) === String(expected);
+}
+
 function jsonResponse(obj) {
-  return ContentService
-    .createTextOutput(JSON.stringify(obj))
-    .setMimeType(ContentService.MimeType.JSON);
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function getOrCreateSheet(ss, name, headers) {
+  let sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    sheet = ss.insertSheet(name);
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight("bold");
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+/** Prevent user text from being interpreted as a formula. */
+function safeText(v) {
+  const s = v == null ? "" : String(v);
+  return /^[=+\-@]/.test(s) ? "'" + s : s;
+}
+
+function toNumberOrNull(v) {
+  if (v === "" || v == null) return null;
+  const n = Number(v);
+  return isFinite(n) ? n : null;
 }
 
 function readApplications(sheet) {
   if (!sheet) return [];
   const rows = sheet.getDataRange().getValues();
   if (rows.length <= 1) return [];
-  return rows.slice(1).filter((r) => r[0] || r[2]).map((r) => ({
-    id: String(r[0] || ""),
-    portalId: String(r[1] || ""),
-    company: String(r[2] || ""),
-    role: String(r[3] || ""),
-    tags: String(r[4] || "").split(",").map((s) => s.trim()).filter(Boolean),
-    location: String(r[5] || ""),
-    workMode: String(r[6] || "Hybrid"),
-    source: String(r[7] || "LinkedIn"),
-    referralStatus: String(r[8] || "N/A"),
-    referrerContact: String(r[9] || ""),
-    referralFollowUp: formatDateCell(r[10]),
-    dateApplied: formatDateCell(r[11]),
-    status: String(r[12] || "Applied"),
-    priority: String(r[13] || "Medium"),
-    expectedCtc: r[14] === "" || r[14] == null ? null : Number(r[14]),
-    offeredCtc: r[15] === "" || r[15] == null ? null : Number(r[15]),
-    hrContact: String(r[16] || ""),
-    followUpDate: formatDateCell(r[17]),
-    jobUrl: String(r[19] || ""),
-    notes: String(r[20] || "")
-  }));
+  return rows.slice(1).filter(function (r) { return r[0] || r[2]; }).map(function (r) {
+    return {
+      id: String(r[0] || "").trim(),
+      portalId: String(r[1] || ""),
+      company: String(r[2] || ""),
+      role: String(r[3] || ""),
+      tags: String(r[4] || "").split(",").map(function (s) { return s.trim(); }).filter(Boolean),
+      location: String(r[5] || ""),
+      workMode: String(r[6] || "Hybrid"),
+      source: String(r[7] || "LinkedIn"),
+      referralStatus: String(r[8] || "N/A"),
+      referrerContact: String(r[9] || ""),
+      referralFollowUp: formatDateCell(r[10]),
+      dateApplied: formatDateCell(r[11]),
+      status: String(r[12] || "Applied"),
+      priority: String(r[13] || "Medium"),
+      expectedCtc: toNumberOrNull(r[14]),
+      offeredCtc: toNumberOrNull(r[15]),
+      hrContact: String(r[16] || ""),
+      followUpDate: formatDateCell(r[17]),
+      jobUrl: String(r[19] || ""),
+      notes: String(r[20] || "")
+    };
+  });
 }
 
 function writeApplications(sheet, apps) {
-  if (!sheet) return;
   const lastRow = sheet.getLastRow();
-  if (lastRow > 1) {
-    sheet.getRange(2, 1, lastRow - 1, 21).clearContent();
-  }
+  if (lastRow > 1) sheet.getRange(2, 1, lastRow - 1, APP_COLS).clearContent();
   if (!apps.length) return;
-  const rows = apps.map((a, idx) => {
+  const rows = apps.map(function (a, idx) {
     const rowNum = idx + 2;
     return [
-      a.id || "",
-      a.portalId || "",
-      a.company || "",
-      a.role || "",
-      (a.tags || []).join(", "),
-      a.location || "",
-      a.workMode || "Hybrid",
-      a.source || "LinkedIn",
-      a.referralStatus || "N/A",
-      a.referrerContact || "",
+      safeText(a.id),
+      safeText(a.portalId),
+      safeText(a.company),
+      safeText(a.role),
+      safeText((a.tags || []).join(", ")),
+      safeText(a.location),
+      safeText(a.workMode || "Hybrid"),
+      safeText(a.source || "LinkedIn"),
+      safeText(a.referralStatus || "N/A"),
+      safeText(a.referrerContact),
       a.referralFollowUp || "",
       a.dateApplied || "",
-      a.status || "Applied",
-      a.priority || "Medium",
+      safeText(a.status || "Applied"),
+      safeText(a.priority || "Medium"),
       a.expectedCtc != null ? a.expectedCtc : "",
       a.offeredCtc != null ? a.offeredCtc : "",
-      a.hrContact || "",
+      safeText(a.hrContact),
       a.followUpDate || "",
-      `=IF(L${rowNum}="","",TODAY()-L${rowNum})`,
-      a.jobUrl || "",
-      a.notes || ""
+      '=IF(L' + rowNum + '="","",TODAY()-L' + rowNum + ')',
+      safeText(a.jobUrl),
+      safeText(a.notes)
     ];
   });
-  sheet.getRange(2, 1, rows.length, 21).setValues(rows);
+  sheet.getRange(2, 1, rows.length, APP_COLS).setValues(rows);
 }
 
 function readStages(sheet) {
   if (!sheet) return [];
-  const vals = sheet.getRange("A2:A50").getValues().flat().map((v) => String(v || "").trim()).filter(Boolean);
-  return vals;
+  return sheet.getRange("A2:A100").getValues().flat()
+    .map(function (v) { return String(v || "").trim(); })
+    .filter(Boolean);
 }
 
 function writeStages(sheet, stages) {
-  if (!sheet) return;
-  sheet.getRange("A2:A50").clearContent();
-  if (!stages.length) return;
-  const col = stages.slice(0, 49).map((s) => [s]);
-  sheet.getRange(2, 1, col.length, 1).setValues(col);
+  sheet.getRange("A2:A100").clearContent();
+  const col = stages.slice(0, 99).map(function (s) { return [safeText(s)]; });
+  if (col.length) sheet.getRange(2, 1, col.length, 1).setValues(col);
 }
 
 function readProfile(sheet) {
-  if (!sheet) return {};
-  const rows = sheet.getRange("A2:B10").getValues();
+  const out = {};
+  PROFILE_FIELDS.forEach(function (f) { out[f[0]] = NUMERIC_PROFILE[f[0]] ? null : ""; });
+  if (!sheet) return out;
   const map = {};
-  rows.forEach(([k, v]) => {
-    if (k) map[String(k).trim()] = v;
+  sheet.getRange("A2:B30").getValues().forEach(function (row) {
+    if (row[0]) map[String(row[0]).trim()] = row[1];
   });
-  return {
-    currentRole: String(map["Current Role Name"] || ""),
-    currentCompany: String(map["Current Company"] || ""),
-    currentCtc: map["Current CTC (LPA)"] === "" || map["Current CTC (LPA)"] == null ? null : Number(map["Current CTC (LPA)"]),
-    currentLocation: String(map["Current Location"] || ""),
-    expectedRoles: String(map["Expected Role(s)"] || ""),
-    expectedCompanies: String(map["Expected Companies"] || ""),
-    expectedCtc: map["Expected CTC (LPA)"] === "" || map["Expected CTC (LPA)"] == null ? null : Number(map["Expected CTC (LPA)"])
-  };
+  PROFILE_FIELDS.forEach(function (f) {
+    const v = map[f[1]];
+    out[f[0]] = NUMERIC_PROFILE[f[0]] ? toNumberOrNull(v) : String(v == null ? "" : v);
+  });
+  return out;
 }
 
 function writeProfile(sheet, p) {
-  if (!sheet) return;
-  const rows = [
-    ["Current Role Name", p.currentRole || ""],
-    ["Current Company", p.currentCompany || ""],
-    ["Current CTC (LPA)", p.currentCtc != null ? p.currentCtc : ""],
-    ["Current Location", p.currentLocation || ""],
-    ["Expected Role(s)", p.expectedRoles || ""],
-    ["Expected Companies", p.expectedCompanies || ""],
-    ["Expected CTC (LPA)", p.expectedCtc != null ? p.expectedCtc : ""]
-  ];
+  const rows = PROFILE_FIELDS.map(function (f) {
+    const v = p[f[0]];
+    return [f[1], NUMERIC_PROFILE[f[0]] ? (v != null && v !== "" ? Number(v) : "") : safeText(v)];
+  });
+  sheet.getRange("A2:B30").clearContent();
   sheet.getRange(2, 1, rows.length, 2).setValues(rows);
 }
 
 function formatDateCell(val) {
   if (!val) return "";
-  if (val instanceof Date) {
-    return Utilities.formatDate(val, Session.getScriptTimeZone(), "yyyy-MM-dd");
-  }
+  if (val instanceof Date) return Utilities.formatDate(val, Session.getScriptTimeZone(), "yyyy-MM-dd");
   return String(val);
 }
