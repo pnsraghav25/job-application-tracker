@@ -12,15 +12,19 @@
 const SHEETS = {
   APPS: "Applications",
   PROFILE: "Profile",
-  LISTS: "Lists"
+  LISTS: "Lists",
+  SETTINGS: "Settings"
 };
 
 const APP_HEADERS = [
   "List ID", "Portal ID", "Company", "Role Name", "Tags", "Location", "Work Mode", "Source",
   "Referral Status", "Referrer Contact", "Referral Follow-Up", "Date Applied", "Status", "Priority",
-  "Expected CTC (LPA)", "Offered CTC (LPA)", "HR Contact", "Follow-Up Date", "Days", "Job URL", "Notes"
+  "Expected CTC (LPA)", "Offered CTC (LPA)", "HR Contact", "Follow-Up Date", "Days", "Job URL", "Notes",
+  "HR Email", "HR LinkedIn", "HR Phone", "Interview At", "Stage History (JSON)", "Job Description"
 ];
-const APP_COLS = APP_HEADERS.length; // 21
+const APP_COLS = APP_HEADERS.length; // 27
+const TEXT_COLS = [22, 25, 26]; // HR Phone, Interview At, Stage History: keep as plain text
+const CELL_LIMIT = 45000; // Sheets cell limit is 50,000 characters
 
 const PROFILE_FIELDS = [
   ["currentRole", "Current Role Name"],
@@ -47,6 +51,7 @@ function doGet(e) {
       status: "success",
       stages: readStages(ss.getSheetByName(SHEETS.LISTS)),
       profile: readProfile(ss.getSheetByName(SHEETS.PROFILE)),
+      settings: readSettings(ss.getSheetByName(SHEETS.SETTINGS)),
       applications: readApplications(ss.getSheetByName(SHEETS.APPS))
     });
   } catch (err) {
@@ -74,6 +79,9 @@ function doPost(e) {
     }
     if (payload.profile && typeof payload.profile === "object") {
       writeProfile(getOrCreateSheet(ss, SHEETS.PROFILE, ["Field", "Value"]), payload.profile);
+    }
+    if (payload.settings && typeof payload.settings === "object") {
+      writeSettings(getOrCreateSheet(ss, SHEETS.SETTINGS, ["Key", "Value"]), payload.settings);
     }
     if (Array.isArray(payload.applications)) {
       writeApplications(getOrCreateSheet(ss, SHEETS.APPS, APP_HEADERS), payload.applications);
@@ -144,14 +152,23 @@ function readApplications(sheet) {
       hrContact: String(r[16] || ""),
       followUpDate: formatDateCell(r[17]),
       jobUrl: String(r[19] || ""),
-      notes: String(r[20] || "")
+      notes: String(r[20] || ""),
+      hrEmail: String(r[21] || ""),
+      hrLinkedin: String(r[22] || ""),
+      hrPhone: String(r[23] || ""),
+      interviewAt: formatDateTimeCell(r[24]),
+      history: parseJson(r[25], []),
+      jdText: String(r[26] || "")
     };
   });
 }
 
 function writeApplications(sheet, apps) {
+  // Upgrade older sheets: rewrite the header row so new columns get titles.
+  sheet.getRange(1, 1, 1, APP_COLS).setValues([APP_HEADERS]).setFontWeight("bold");
   const lastRow = sheet.getLastRow();
-  if (lastRow > 1) sheet.getRange(2, 1, lastRow - 1, APP_COLS).clearContent();
+  const width = Math.max(APP_COLS, sheet.getLastColumn());
+  if (lastRow > 1) sheet.getRange(2, 1, lastRow - 1, width).clearContent();
   if (!apps.length) return;
   const rows = apps.map(function (a, idx) {
     const rowNum = idx + 2;
@@ -176,8 +193,17 @@ function writeApplications(sheet, apps) {
       a.followUpDate || "",
       '=IF(L' + rowNum + '="","",TODAY()-L' + rowNum + ')',
       safeText(a.jobUrl),
-      safeText(a.notes)
+      safeText(clip(a.notes)),
+      safeText(a.hrEmail),
+      safeText(a.hrLinkedin),
+      safeText(a.hrPhone),
+      a.interviewAt || "",
+      JSON.stringify(Array.isArray(a.history) ? a.history : []),
+      safeText(clip(a.jdText))
     ];
+  });
+  TEXT_COLS.forEach(function (c) {
+    sheet.getRange(2, c + 1, rows.length, 1).setNumberFormat("@");
   });
   sheet.getRange(2, 1, rows.length, APP_COLS).setValues(rows);
 }
@@ -223,4 +249,50 @@ function formatDateCell(val) {
   if (!val) return "";
   if (val instanceof Date) return Utilities.formatDate(val, Session.getScriptTimeZone(), "yyyy-MM-dd");
   return String(val);
+}
+
+function clip(v) {
+  const s = v == null ? "" : String(v);
+  return s.length > CELL_LIMIT ? s.slice(0, CELL_LIMIT) : s;
+}
+
+function parseJson(v, fallback) {
+  if (v == null || v === "") return fallback;
+  try {
+    return JSON.parse(String(v));
+  } catch (err) {
+    return fallback;
+  }
+}
+
+function formatDateTimeCell(val) {
+  if (!val) return "";
+  if (val instanceof Date) return Utilities.formatDate(val, Session.getScriptTimeZone(), "yyyy-MM-dd'T'HH:mm");
+  return String(val).trim().replace(" ", "T").slice(0, 16);
+}
+
+/** Settings sheet: Key | Value. presets is stored as JSON. */
+function readSettings(sheet) {
+  if (!sheet) return null;
+  const out = {};
+  sheet.getRange("A2:B20").getValues().forEach(function (row) {
+    if (row[0]) out[String(row[0]).trim()] = row[1];
+  });
+  if (!Object.keys(out).length) return null;
+  return {
+    ghostDays: toNumberOrNull(out.ghostDays),
+    weeklyGoal: toNumberOrNull(out.weeklyGoal),
+    presets: parseJson(out.presets, [])
+  };
+}
+
+function writeSettings(sheet, s) {
+  const rows = [
+    ["ghostDays", s.ghostDays != null ? Number(s.ghostDays) : ""],
+    ["weeklyGoal", s.weeklyGoal != null ? Number(s.weeklyGoal) : ""],
+    ["presets", clip(JSON.stringify(Array.isArray(s.presets) ? s.presets : []))]
+  ];
+  sheet.getRange("A2:B20").clearContent();
+  sheet.getRange(2, 2, rows.length, 1).setNumberFormat("@");
+  sheet.getRange(2, 1, rows.length, 2).setValues(rows);
 }
