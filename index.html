@@ -4,97 +4,132 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Job Application Tracker</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("job_tracker_theme");
+        if (t !== "dark" && t !== "light") {
+          t = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        }
+        document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {
+        document.documentElement.setAttribute("data-theme", "light");
+      }
+    })();
+  </script>
   <link rel="stylesheet" href="styles.css" />
   <script src="vendor/chart.umd.min.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
-  <!-- Desktop Top Header -->
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
         <span class="brand-mark">JT</span>
         <div>
           <h1 class="brand-title">Job Tracker</h1>
-          <p class="brand-sub" id="syncStatusText">Local Storage + data.json</p>
+          <p class="brand-sub"><span class="sync-dot" id="syncDot"></span><span id="syncStatusText">Local storage</span></p>
         </div>
       </div>
 
       <nav class="desktop-nav" aria-label="Primary navigation">
-        <button class="nav-btn active" data-view="tracker">Tracker</button>
-        <button class="nav-btn" data-view="stats">Stats</button>
-        <button class="nav-btn" data-view="profile">Profile</button>
+        <button type="button" class="nav-btn active" data-view="tracker">Tracker</button>
+        <button type="button" class="nav-btn" data-view="stats">Stats</button>
+        <button type="button" class="nav-btn" data-view="profile">Profile</button>
       </nav>
 
       <div class="topbar-actions">
-        <button class="btn btn-secondary" id="themeToggleBtn" aria-label="Toggle dark mode">Dark</button>
-        <button class="btn btn-secondary" id="openStagesBtn">Stages</button>
-        <button class="btn btn-secondary" id="openDataBtn">Sync</button>
-        <button class="btn btn-primary" id="openAddBtn">+ Add Application</button>
+        <button type="button" class="btn btn-secondary desktop-only" id="openStagesBtn">
+          <svg class="i" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
+          Stages
+        </button>
+        <button type="button" class="btn btn-secondary desktop-only" id="openDataBtn">
+          <svg class="i" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+          Sync
+        </button>
+        <button type="button" class="btn btn-primary desktop-only" id="openAddBtn">
+          <svg class="i" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          Add Application
+        </button>
+
+        <div class="notif-wrap">
+          <button type="button" class="icon-btn" id="notifBtn" aria-label="Notifications" aria-haspopup="true" aria-expanded="false" aria-controls="notifPanel">
+            <svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            <span class="notif-dot hidden" id="notifDot"></span>
+          </button>
+          <div class="notif-panel hidden" id="notifPanel" role="dialog" aria-label="Today's notifications">
+            <div class="notif-head">
+              <div>
+                <div class="notif-title">Notifications</div>
+                <div class="notif-date" id="notifDate"></div>
+              </div>
+              <span class="notif-count" id="notifCount">0</span>
+            </div>
+            <div class="notif-body" id="notifBody"></div>
+            <div class="notif-foot" id="notifFoot">
+              <button type="button" class="btn btn-secondary btn-xs" id="notifShowAllBtn">Show in tracker</button>
+            </div>
+          </div>
+        </div>
+
+        <button type="button" class="icon-btn" id="themeToggleBtn" aria-label="Switch theme">
+          <svg class="i theme-icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <svg class="i theme-icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+        </button>
       </div>
     </div>
   </header>
 
   <main class="container">
-    <!-- Critical Follow-Up Notification Banner -->
-    <div id="followupAlert" class="alert-banner hidden" role="alert">
-      <div class="alert-content">
-        <span class="alert-badge">Follow-Up Due</span>
-        <span id="followupAlertText"></span>
-      </div>
-      <div class="alert-actions">
-        <button type="button" class="btn btn-secondary btn-xs" id="viewDueAppsBtn">View Due</button>
-        <button type="button" class="icon-close" id="dismissAlertBtn" aria-label="Dismiss notification">Dismiss</button>
-      </div>
-    </div>
-
-    <!-- TRACKER VIEW (TABLE ROWS) -->
+    <!-- TRACKER VIEW -->
     <section id="view-tracker" class="view active">
       <div id="trackerProfileCard" class="tracker-profile-card"></div>
 
       <div class="toolbar">
         <div class="search-wrap">
-          <input
-            type="search"
-            id="searchInput"
-            class="input search-input"
-            placeholder="Search APP-ID, Portal ID, role, company, tag, or notes..."
-            aria-label="Search applications"
-          />
+          <svg class="i search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+          <input type="search" id="searchInput" class="input search-input" placeholder="Search ID, portal ID, role, company, tag, contact, or notes" aria-label="Search applications" />
         </div>
         <div class="filters-row">
-          <div class="c-select" id="filterStatus" data-name="filterStatus"></div>
-          <div class="c-select" id="filterLocation" data-name="filterLocation"></div>
-          <div class="c-select" id="filterWorkMode" data-name="filterWorkMode"></div>
-          <div class="c-select" id="filterReferral" data-name="filterReferral"></div>
+          <div class="c-select filter-select" id="filterStatus"></div>
+          <div class="c-select filter-select" id="filterLocation"></div>
+          <div class="c-select filter-select" id="filterWorkMode"></div>
+          <div class="c-select filter-select" id="filterReferral"></div>
+          <button type="button" class="filter-chip hidden" id="dueFilterChip" aria-label="Remove due follow-ups filter">
+            Due follow-ups
+            <svg class="i" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
         </div>
       </div>
 
       <div class="results-meta">
         <span id="resultsCount">0 applications</span>
-        <button class="link-btn hidden" id="clearFiltersBtn">Reset filters</button>
+        <div class="results-actions">
+          <button type="button" class="link-btn hidden" id="clearFiltersBtn">Reset filters</button>
+          <button type="button" class="link-btn" id="expandAllBtn">Expand all</button>
+        </div>
       </div>
 
-      <!-- Table Listing -->
       <div id="tableWrap" class="table-wrap">
         <table class="data-table">
+          <colgroup>
+            <col class="w-id" />
+            <col class="w-main" />
+            <col class="w-stage" />
+            <col class="w-loc" />
+            <col class="w-applied" />
+            <col class="w-follow" />
+            <col class="w-expand" />
+          </colgroup>
           <thead>
             <tr>
-              <th>List ID</th>
-              <th>Portal ID</th>
-              <th>Company</th>
-              <th>Role Name</th>
-              <th>Tags</th>
-              <th>Location</th>
+              <th>ID</th>
+              <th>Role &amp; Company</th>
               <th>Stage</th>
-              <th>Referral</th>
-              <th>Referral Follow-Up</th>
-              <th>HR Contact</th>
-              <th>CTC (Exp / Off)</th>
-              <th>Follow-Up</th>
-              <th>Days</th>
-              <th>Notes</th>
-              <th>Actions</th>
+              <th>Location</th>
+              <th>Applied</th>
+              <th>Next Follow-Up</th>
+              <th class="th-expand"><span class="sr-only">Expand</span></th>
             </tr>
           </thead>
           <tbody id="tableBody"></tbody>
@@ -107,30 +142,22 @@
       </div>
     </section>
 
-    <!-- STATS VIEW (BENTO CHARTS + MATCHING JOB ID CARDS) -->
+    <!-- STATS VIEW -->
     <section id="view-stats" class="view">
       <div class="kpi-grid" id="kpiGrid"></div>
 
       <div class="bento-grid">
-        <article class="stat-panel bento-wide">
+        <article class="stat-panel ">
           <div class="panel-header">
             <div>
               <h2>Interview Stages &amp; Rounds</h2>
-              <p class="panel-ref">Source Column: <code>Status</code> (editable via Stages)</p>
+              <p class="panel-ref">Source: <code>Status</code> (editable via Stages)</p>
             </div>
           </div>
-          <div class="chart-box">
-            <canvas id="stageChart"></canvas>
-          </div>
+          <div class="chart-box"><canvas id="stageChart"></canvas></div>
           <div class="stat-table-wrap">
             <table class="stat-table">
-              <thead>
-                <tr>
-                  <th>Stage (Status)</th>
-                  <th class="num">Count</th>
-                  <th class="num">Share</th>
-                </tr>
-              </thead>
+              <thead><tr><th>Stage</th><th class="num">Count</th><th class="num">Share</th></tr></thead>
               <tbody id="stageStatsBody"></tbody>
             </table>
           </div>
@@ -140,22 +167,13 @@
           <div class="panel-header">
             <div>
               <h2>Breakdown by Location</h2>
-              <p class="panel-ref">Source Column: <code>Location</code></p>
+              <p class="panel-ref">Source: <code>Location</code></p>
             </div>
           </div>
-          <div class="chart-box">
-            <canvas id="locationChart"></canvas>
-          </div>
+          <div class="chart-box"><canvas id="locationChart"></canvas></div>
           <div class="stat-table-wrap">
             <table class="stat-table">
-              <thead>
-                <tr>
-                  <th>Location</th>
-                  <th class="num">Applied</th>
-                  <th class="num">R1+ Reached</th>
-                  <th class="num">Offers</th>
-                </tr>
-              </thead>
+              <thead><tr><th>Location</th><th class="num">Applied</th><th class="num">R1+ Reached</th><th class="num">Offers</th></tr></thead>
               <tbody id="locationStatsBody"></tbody>
             </table>
           </div>
@@ -165,20 +183,12 @@
           <div class="panel-header">
             <div>
               <h2>Breakdown by Company</h2>
-              <p class="panel-ref">Source Column: <code>Company</code></p>
+              <p class="panel-ref">Source: <code>Company</code></p>
             </div>
           </div>
           <div class="stat-table-wrap">
             <table class="stat-table">
-              <thead>
-                <tr>
-                  <th>Company</th>
-                  <th class="num">Roles</th>
-                  <th class="num">R1+ Selected</th>
-                  <th class="num">Offers</th>
-                  <th class="num">Rejected</th>
-                </tr>
-              </thead>
+              <thead><tr><th>Company</th><th class="num">Roles</th><th class="num">R1+ Selected</th><th class="num">Offers</th><th class="num">Rejected</th></tr></thead>
               <tbody id="companyStatsBody"></tbody>
             </table>
           </div>
@@ -188,64 +198,55 @@
           <div class="panel-header">
             <div>
               <h2>Breakdown by Tech Stack Tags</h2>
-              <p class="panel-ref">Source Column: <code>Tags (Tech Stack)</code></p>
+              <p class="panel-ref">Source: <code>Tags</code> (top 12)</p>
             </div>
           </div>
-          <div class="chart-box">
-            <canvas id="tagChart"></canvas>
-          </div>
+          <div class="chart-box"><canvas id="tagChart"></canvas></div>
           <div class="stat-table-wrap">
             <table class="stat-table">
-              <thead>
-                <tr>
-                  <th>Tag (Tech Stack)</th>
-                  <th class="num">Apps</th>
-                  <th class="num">R1+ Reached</th>
-                  <th class="num">Offers</th>
-                </tr>
-              </thead>
+              <thead><tr><th>Tag</th><th class="num">Apps</th><th class="num">R1+ Reached</th><th class="num">Offers</th></tr></thead>
               <tbody id="tagStatsBody"></tbody>
             </table>
           </div>
         </article>
       </div>
 
-      <!-- Drill-Down Matching Job ID Cards -->
       <section id="drilldownSection" class="drilldown-section hidden">
         <div class="drilldown-header">
           <div>
-            <h2 id="drilldownTitle">Matching Job ID Cards</h2>
+            <h2 id="drilldownTitle">Matching Applications</h2>
             <p class="panel-ref" id="drilldownSubtitle"></p>
           </div>
-          <button class="btn btn-secondary" id="closeDrilldownBtn">Clear Selection</button>
+          <button type="button" class="btn btn-secondary" id="closeDrilldownBtn">Clear Selection</button>
         </div>
         <div id="drilldownCards" class="cards-grid"></div>
       </section>
     </section>
 
-    <!-- PROFILE & TARGETS VIEW -->
-    <section id="view-profile" class="view">
+    <!-- PROFILE VIEW -->
+    <section id="view-profile" class="view profile-view">
       <div class="profile-panel">
         <div class="panel-header">
           <div>
-            <h2>Current Role &amp; Target Preferences</h2>
-            <p class="panel-ref">Synced with <code>Profile</code> sheet in Google Sheets</p>
+            <h2>Profile &amp; Target Preferences</h2>
+            <p class="panel-ref">Synced with the <code>Profile</code> sheet in Google Sheets</p>
           </div>
         </div>
-        <form id="profileForm" class="profile-form">
-          <div class="profile-section-title">Current Job Details</div>
+        <form id="profileForm" class="profile-form" novalidate>
+          <div class="profile-section-title">Current Job</div>
           <div class="form-grid">
             <div class="field">
-              <label for="profCurrentRole">Current Role Name</label>
+              <label for="profCurrentRole">Current Role</label>
               <input type="text" id="profCurrentRole" class="input" placeholder="e.g. Software Engineer" />
             </div>
             <div class="field">
               <label for="profCurrentCompany">Current Company</label>
-              <input type="text" id="profCurrentCompany" class="input" placeholder="e.g. Infosys / Startup" />
+              <input type="text" id="profCurrentCompany" class="input" placeholder="e.g. Infosys" />
             </div>
             <div class="field">
               <label for="profCurrentCtc">Current CTC (LPA)</label>
               <input type="number" step="0.1" min="0" id="profCurrentCtc" class="input" placeholder="e.g. 12.5" />
+              <span class="field-error" data-error-for="profCurrentCtc"></span>
             </div>
             <div class="field">
               <label for="profCurrentLocation">Current Location</label>
@@ -253,7 +254,7 @@
             </div>
           </div>
 
-          <div class="profile-section-title" style="margin-top: 18px;">Expected / Target Details</div>
+          <div class="profile-section-title">Targets</div>
           <div class="form-grid">
             <div class="field full">
               <label for="profExpectedRoles">Expected Role(s)</label>
@@ -261,30 +262,72 @@
             </div>
             <div class="field full">
               <label for="profExpectedCompanies">Expected Companies</label>
-              <input type="text" id="profExpectedCompanies" class="input" placeholder="e.g. Atlassian, Razorpay, Google, Postman" />
+              <input type="text" id="profExpectedCompanies" class="input" placeholder="e.g. Atlassian, Razorpay, Postman" />
             </div>
             <div class="field">
-              <label for="profExpectedCtc">Target Expected CTC (LPA)</label>
+              <label for="profExpectedCtc">Target CTC (LPA)</label>
               <input type="number" step="0.1" min="0" id="profExpectedCtc" class="input" placeholder="e.g. 24.0" />
+              <span class="field-error" data-error-for="profExpectedCtc"></span>
             </div>
           </div>
 
-          <div class="modal-footer" style="margin-top: 18px;">
+          <div class="profile-section-title">Links &amp; Contact</div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="profLinkedin">LinkedIn URL</label>
+              <input type="url" id="profLinkedin" class="input" placeholder="https://www.linkedin.com/in/your-name" />
+              <span class="field-error" data-error-for="profLinkedin"></span>
+            </div>
+            <div class="field">
+              <label for="profGithub">GitHub URL</label>
+              <input type="url" id="profGithub" class="input" placeholder="https://github.com/your-handle" />
+              <span class="field-error" data-error-for="profGithub"></span>
+            </div>
+            <div class="field">
+              <label for="profEmail">Gmail</label>
+              <input type="email" id="profEmail" class="input" placeholder="you@gmail.com" />
+              <span class="field-error" data-error-for="profEmail"></span>
+            </div>
+            <div class="field">
+              <label for="profResume">Resume Link</label>
+              <input type="url" id="profResume" class="input" placeholder="https://drive.google.com/..." />
+              <span class="field-error" data-error-for="profResume"></span>
+            </div>
+          </div>
+
+          <div class="form-footer">
             <span class="muted-note" id="profileSavedNote"></span>
-            <button type="submit" class="btn btn-primary">Save Profile</button>
+            <div class="modal-footer-right">
+              <button type="button" class="btn btn-secondary" id="profileDiscardBtn">Discard changes</button>
+              <button type="submit" class="btn btn-primary">Save Profile</button>
+            </div>
           </div>
         </form>
       </div>
     </section>
   </main>
 
-  <!-- Mobile Sticky Bottom Navigation -->
+  <!-- Mobile bottom navigation -->
   <nav class="mobile-nav" aria-label="Mobile navigation">
-    <button class="mobile-nav-btn active" data-view="tracker">Tracker</button>
-    <button class="mobile-nav-btn" data-view="stats">Stats</button>
-    <button class="mobile-nav-btn mobile-add" id="mobileAddBtn">+ Add</button>
-    <button class="mobile-nav-btn" data-view="profile">Profile</button>
-    <button class="mobile-nav-btn" id="mobileDataBtn">Sync</button>
+    <button type="button" class="mobile-nav-btn active" data-view="tracker">
+      <svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+      <span>Tracker</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-view="stats">
+      <svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V10M18 20V4M6 20v-4"/></svg>
+      <span>Stats</span>
+    </button>
+    <button type="button" class="mobile-nav-btn mobile-add" id="mobileAddBtn" aria-label="Add application">
+      <svg class="i" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-view="profile">
+      <svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+      <span>Profile</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" id="mobileDataBtn">
+      <svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+      <span>Sync</span>
+    </button>
   </nav>
 
   <!-- ADD / EDIT APPLICATION MODAL -->
@@ -292,12 +335,14 @@
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="appModalTitle">
       <div class="modal-header">
         <h2 id="appModalTitle">Add Application</h2>
-        <button class="icon-close" id="closeAppModalBtn" aria-label="Close modal">Close</button>
+        <button type="button" class="icon-btn" data-close-modal="appModal" aria-label="Close">
+          <svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
       </div>
-      <form id="appForm" class="modal-body">
+      <form id="appForm" class="modal-body" novalidate>
         <div class="form-grid">
           <div class="field">
-            <label for="fieldId">List ID (Unique)</label>
+            <label for="fieldId">List ID</label>
             <input type="text" id="fieldId" class="input mono" readonly />
           </div>
           <div class="field">
@@ -307,10 +352,12 @@
           <div class="field">
             <label for="fieldCompany">Company *</label>
             <input type="text" id="fieldCompany" class="input" required placeholder="e.g. Razorpay" />
+            <span class="field-error" data-error-for="fieldCompany"></span>
           </div>
           <div class="field">
-            <label for="fieldRole">Role Name *</label>
+            <label for="fieldRole">Role *</label>
             <input type="text" id="fieldRole" class="input" required placeholder="e.g. Backend Engineer" />
+            <span class="field-error" data-error-for="fieldRole"></span>
           </div>
           <div class="field full">
             <label for="fieldTags">Tags / Tech Stack (comma-separated)</label>
@@ -323,19 +370,19 @@
           </div>
           <div class="field">
             <label>Work Mode</label>
-            <div class="c-select" id="fieldWorkMode" data-name="fieldWorkMode"></div>
+            <div class="c-select" id="fieldWorkMode"></div>
           </div>
           <div class="field">
-            <label>Status / Stage</label>
-            <div class="c-select" id="fieldStatus" data-name="fieldStatus"></div>
+            <label>Stage</label>
+            <div class="c-select" id="fieldStatus"></div>
           </div>
           <div class="field">
             <label>Priority</label>
-            <div class="c-select" id="fieldPriority" data-name="fieldPriority"></div>
+            <div class="c-select" id="fieldPriority"></div>
           </div>
           <div class="field">
             <label>Source</label>
-            <div class="c-select" id="fieldSource" data-name="fieldSource"></div>
+            <div class="c-select" id="fieldSource"></div>
           </div>
           <div class="field">
             <label for="fieldDateApplied">Date Applied</label>
@@ -343,7 +390,7 @@
           </div>
           <div class="field">
             <label>Referral Status</label>
-            <div class="c-select" id="fieldReferralStatus" data-name="fieldReferralStatus"></div>
+            <div class="c-select" id="fieldReferralStatus"></div>
           </div>
           <div class="field">
             <label for="fieldReferrerContact">Referrer Name / Contact</label>
@@ -364,24 +411,27 @@
           <div class="field">
             <label for="fieldExpectedCtc">Expected CTC (LPA)</label>
             <input type="number" step="0.1" min="0" id="fieldExpectedCtc" class="input" placeholder="20.0" />
+            <span class="field-error" data-error-for="fieldExpectedCtc"></span>
           </div>
           <div class="field">
             <label for="fieldOfferedCtc">Offered CTC (LPA)</label>
-            <input type="number" step="0.1" min="0" id="fieldOfferedCtc" class="input" placeholder="Blank until Offer" />
+            <input type="number" step="0.1" min="0" id="fieldOfferedCtc" class="input" placeholder="Blank until offer" />
+            <span class="field-error" data-error-for="fieldOfferedCtc"></span>
           </div>
           <div class="field full">
             <label for="fieldJobUrl">Job URL</label>
             <input type="url" id="fieldJobUrl" class="input" placeholder="https://..." />
+            <span class="field-error" data-error-for="fieldJobUrl"></span>
           </div>
           <div class="field full">
             <label for="fieldNotes">Notes</label>
-            <textarea id="fieldNotes" class="textarea" rows="3" placeholder="Interview feedback, round details..."></textarea>
+            <textarea id="fieldNotes" class="textarea" rows="4" placeholder="Interview feedback, round details..."></textarea>
           </div>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-danger hidden" id="deleteAppBtn">Delete</button>
           <div class="modal-footer-right">
-            <button type="button" class="btn btn-secondary" id="cancelAppBtn">Cancel</button>
+            <button type="button" class="btn btn-secondary" data-close-modal="appModal">Cancel</button>
             <button type="submit" class="btn btn-primary">Save Application</button>
           </div>
         </div>
@@ -394,14 +444,16 @@
     <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="stagesModalTitle">
       <div class="modal-header">
         <h2 id="stagesModalTitle">Manage Stages</h2>
-        <button class="icon-close" id="closeStagesBtn" aria-label="Close modal">Close</button>
+        <button type="button" class="icon-btn" data-close-modal="stagesModal" aria-label="Close">
+          <svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
       </div>
       <div class="modal-body">
-        <p class="muted-note">Add, reorder, or remove interview stages. Updates apply immediately to dropdowns and Stats.</p>
-        <div class="stage-add-row">
-          <input type="text" id="newStageInput" class="input" placeholder="e.g. Round 3 Rejected" />
-          <button type="button" class="btn btn-primary" id="addStageBtn">Add</button>
-        </div>
+        <p class="muted-note">Add, reorder, or remove stages. Removing a stage moves its applications to the stage above it.</p>
+        <form class="stage-add-row" id="stageAddForm">
+          <input type="text" id="newStageInput" class="input" placeholder="e.g. Round 3 Rejected" maxlength="60" />
+          <button type="submit" class="btn btn-primary">Add</button>
+        </form>
         <ul id="stagesList" class="stages-list"></ul>
       </div>
     </div>
@@ -411,36 +463,47 @@
   <div class="modal-backdrop hidden" id="dataModal">
     <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="dataModalTitle">
       <div class="modal-header">
-        <h2 id="dataModalTitle">Google Sheets Sync &amp; Settings</h2>
-        <button class="icon-close" id="closeDataBtn" aria-label="Close modal">Close</button>
+        <h2 id="dataModalTitle">Sync &amp; Data</h2>
+        <button type="button" class="icon-btn" data-close-modal="dataModal" aria-label="Close">
+          <svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
       </div>
       <div class="modal-body data-modal-body">
         <div class="data-block">
           <h3>Google Sheets Live Sync</h3>
-          <p class="muted-note">Paste your deployed Apps Script Web App URL (from <code>apps-script/Code.gs</code>) to sync live after every add, edit, or delete.</p>
-          <input type="url" id="syncUrlInput" class="input" placeholder="https://script.google.com/macros/s/.../exec" />
+          <p class="muted-note">Paste the deployed Apps Script Web App URL ending in <code>/exec</code>, not the spreadsheet URL.</p>
+          <div class="field">
+            <label for="syncUrlInput">Web App URL</label>
+            <input type="url" id="syncUrlInput" class="input" placeholder="https://script.google.com/macros/s/.../exec" />
+          </div>
+          <div class="field">
+            <label for="syncTokenInput">Access token (optional)</label>
+            <input type="password" id="syncTokenInput" class="input" placeholder="Must match the TOKEN script property" autocomplete="off" />
+          </div>
           <div class="btn-row">
-            <button type="button" class="btn btn-primary" id="saveSyncUrlBtn">Save &amp; Sync</button>
+            <button type="button" class="btn btn-primary" id="saveSyncUrlBtn">Save &amp; Connect</button>
+            <button type="button" class="btn btn-secondary" id="pullSyncBtn">Pull from Sheet</button>
+            <button type="button" class="btn btn-secondary" id="pushSyncBtn">Push to Sheet</button>
             <button type="button" class="btn btn-secondary" id="clearSyncUrlBtn">Disconnect</button>
-            <button type="button" class="btn btn-secondary" id="openStagesFromSyncBtn">Manage Stages</button>
-            <button type="button" class="btn btn-secondary" id="mobileThemeBtn">Toggle Theme</button>
           </div>
         </div>
 
         <div class="data-block">
-          <h3>JSON / CSV Backup</h3>
+          <h3>Backup</h3>
           <div class="btn-row">
-            <button type="button" class="btn btn-secondary" id="exportJsonBtn">Export data.json</button>
+            <button type="button" class="btn btn-secondary" id="exportJsonBtn">Export JSON</button>
             <label class="btn btn-secondary file-label">
               Import JSON
-              <input type="file" id="importJsonInput" accept=".json" hidden />
+              <input type="file" id="importJsonInput" accept=".json,application/json" hidden />
             </label>
             <button type="button" class="btn btn-secondary" id="exportCsvBtn">Export CSV</button>
+            <button type="button" class="btn btn-secondary mobile-only" id="openStagesFromSyncBtn">Manage Stages</button>
           </div>
         </div>
 
         <div class="data-block">
           <h3>Reset</h3>
+          <p class="muted-note">Replaces all local data with the bundled <code>data.json</code>. If sync is connected, the Sheet is overwritten too.</p>
           <button type="button" class="btn btn-danger" id="resetSampleBtn">Reload from data.json</button>
         </div>
       </div>
