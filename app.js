@@ -2,7 +2,7 @@ const STORAGE_KEY = "job_tracker_v1";
 const SYNC_URL_KEY = "job_tracker_sync_url";
 const THEME_KEY = "job_tracker_theme";
 // Optional: paste your deployed Apps Script Web App URL here so all devices auto-connect on Vercel
-const DEFAULT_SYNC_URL = "https://docs.google.com/spreadsheets/d/1_EmYnhZUJtECtcSug-Mj35uupyjjzy_cCmy08QvFCiE/edit?gid=1520940129#gid=1520940129";
+const DEFAULT_SYNC_URL = "https://script.google.com/macros/s/AKfycbzshGygnk0kjK8GPw2bZ9suKO5Nar6Eimu9Ggrp5PkPzRzdbZgGMM8krKgCaWIPKmX2pQ/exec";
 
 const DEFAULT_STAGES = [
   "Saved",
