@@ -40,6 +40,23 @@ const DEFAULT_PROFILE = {
   resumeUrl: ""
 };
 
+const DEFAULT_SETTINGS = { ghostDays: 14, weeklyGoal: 10, presets: [] };
+
+/** Built-in quick views. `test` runs on top of the normal filters. */
+const BUILTIN_PRESETS = [
+  { id: "hot", name: "Active high-priority", test: (a) => isActiveStatus(a.status) && a.priority === "High" },
+  { id: "refpending", name: "Referrals pending", test: (a) => a.referralStatus === "Requested" },
+  {
+    id: "interviews",
+    name: "Interviews next 7 days",
+    test: (a) => {
+      const d = dayDiff(interviewDate(a));
+      return d !== null && d >= 0 && d <= 7 && !isClosedStatus(a.status);
+    }
+  },
+  { id: "nudge", name: "Needs a nudge", test: (a) => isGhostCandidate(a) }
+];
+
 const WORK_MODES = ["Hybrid", "Remote", "Onsite"];
 const PRIORITIES = ["High", "Medium", "Low"];
 const SOURCES = ["LinkedIn", "Naukri", "Instahyre", "Referral", "Company Site", "Other"];
@@ -50,7 +67,7 @@ const NOTES_CLAMP = 280;
 /* ==========================================================================
    State
    ========================================================================== */
-let state = { stages: [...DEFAULT_STAGES], profile: { ...DEFAULT_PROFILE }, applications: [] };
+let state = { stages: [...DEFAULT_STAGES], profile: { ...DEFAULT_PROFILE }, settings: { ...DEFAULT_SETTINGS, presets: [] }, applications: [] };
 let currentView = "tracker";
 let editingId = null;
 let dueOnlyFilter = false;
@@ -60,6 +77,15 @@ const expandedIds = new Set();
 const expandedNotes = new Set();
 const selects = new Map();
 let openSelect = null;
+const selectedIds = new Set();
+let activePreset = null;
+let trackerMode = (() => {
+  try {
+    return localStorage.getItem(MODE_KEY) === "board" ? "board" : "table";
+  } catch {
+    return "table";
+  }
+})();
 
 let pushChain = Promise.resolve();
 let localVersion = 0;
@@ -86,6 +112,15 @@ const ICON_PATHS = {
   trash: '<path d="M3 6h18M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
   clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
   alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>',
+  calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+  ghost: '<path d="M9 10h.01M15 10h.01"/><path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"/>',
+  send: '<path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/>',
+  undo: '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  x: '<path d="M18 6L6 18M6 6l12 12"/>',
+  bookmark: '<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>',
+  arrowRight: '<path d="M5 12h14M12 5l7 7-7 7"/>',
+  scale: '<path d="M12 3v18M7 21h10M5 7h14"/><path d="M5 7l-3 7a3 3 0 0 0 6 0L5 7zM19 7l-3 7a3 3 0 0 0 6 0l-3-7z"/>',
   bellOff: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M9 11l2 2 4-4"/>'
 };
 
@@ -96,31 +131,38 @@ function icon(name, size = 16, extraClass = "") {
 /* ==========================================================================
    Utilities
    ========================================================================== */
-function showToast(msg, tone = "") {
+function showToast(msg, tone = "", action = null) {
   const toast = $("toast");
-  toast.textContent = msg;
+  toast.innerHTML = `<span class="toast-msg"></span>${action ? `<button type="button" class="toast-action" data-toast-action>${icon("undo", 14)}<span></span></button>` : ""}`;
+  toast.querySelector(".toast-msg").textContent = msg;
+  if (action) toast.querySelector(".toast-action span").textContent = action.label;
+  showToast._action = action ? action.onClick : null;
   toast.dataset.tone = tone;
   toast.classList.remove("hidden");
   clearTimeout(showToast._timer);
-  showToast._timer = setTimeout(() => toast.classList.add("hidden"), 2600);
+  showToast._timer = setTimeout(() => {
+    toast.classList.add("hidden");
+    showToast._action = null;
+  }, action ? 7000 : 2600);
 }
 
-function formatLabel(text) {
-  return String(text ?? "")
-    .replace(/_/g, " ")
-    .split(" ")
-    .map((word) => (word ? word.charAt(0).toUpperCase() + word.slice(1) : word))
-    .join(" ");
-}
-
+/** Escaping only. Never change case or characters here: it is also used for IDs, URLs, and data attributes. */
 function escapeHtml(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;")
-    .replace('_', " ");
+    .replace(/'/g, "&#39;");
+}
+
+/** Display-only label formatting: "work_mode" -> "Work Mode". Use only for labels, never for IDs, URLs, or data attributes. */
+function formatLabel(text) {
+  return String(text ?? "")
+    .replace(/_/g, " ")
+    .split(" ")
+    .map((word) => (word ? word.charAt(0).toUpperCase() + word.slice(1) : word))
+    .join(" ");
 }
 
 function cssEscape(str) {
@@ -308,9 +350,48 @@ function normalizeTags(tags) {
   return out;
 }
 
+function normalizeHistory(raw, status, dateApplied) {
+  let list = raw;
+  if (typeof list === "string") {
+    try {
+      list = JSON.parse(list);
+    } catch {
+      list = [];
+    }
+  }
+  if (!Array.isArray(list)) list = [];
+  const out = list
+    .filter((h) => h && typeof h === "object")
+    .map((h) => {
+      const d = String(h.date || "").slice(0, 10);
+      return { stage: String(h.stage || "").trim(), date: isValidDateStr(d) ? d : "" };
+    })
+    .filter((h) => h.stage);
+  if (!out.length) {
+    const d = isValidDateStr(dateApplied) ? dateApplied : "";
+    const k = statusKey(status);
+    if (status && k !== "saved" && k !== "applied") {
+      out.push({ stage: "Applied", date: d });
+      out.push({ stage: status, date: "" });
+    } else {
+      out.push({ stage: status || "Applied", date: d });
+    }
+  } else if (status && out[out.length - 1].stage !== status) {
+    out.push({ stage: status, date: "" });
+  }
+  return out.slice(-50);
+}
+
+function normalizeInterviewAt(v) {
+  const s = String(v || "").trim().replace(" ", "T").slice(0, 16);
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s) && !Number.isNaN(new Date(s).getTime()) ? s : "";
+}
+
 function normalizeApp(raw) {
   const a = raw && typeof raw === "object" ? raw : {};
   const str = (v) => (v == null ? "" : String(v).trim());
+  const status = str(a.status) || "Applied";
+  const dateApplied = str(a.dateApplied);
   return {
     id: str(a.id),
     portalId: str(a.portalId),
@@ -323,15 +404,51 @@ function normalizeApp(raw) {
     referralStatus: str(a.referralStatus) || "N/A",
     referrerContact: str(a.referrerContact),
     referralFollowUp: str(a.referralFollowUp),
-    dateApplied: str(a.dateApplied),
-    status: str(a.status) || "Applied",
+    dateApplied,
+    status,
     priority: PRIORITIES.includes(str(a.priority)) ? str(a.priority) : "Medium",
     expectedCtc: parseNum(a.expectedCtc),
     offeredCtc: parseNum(a.offeredCtc),
     hrContact: str(a.hrContact),
+    hrEmail: str(a.hrEmail),
+    hrLinkedin: str(a.hrLinkedin),
+    hrPhone: str(a.hrPhone),
     followUpDate: str(a.followUpDate),
+    interviewAt: normalizeInterviewAt(a.interviewAt),
     jobUrl: str(a.jobUrl),
-    notes: a.notes == null ? "" : String(a.notes).trim()
+    jdText: a.jdText == null ? "" : String(a.jdText).trim(),
+    notes: a.notes == null ? "" : String(a.notes).trim(),
+    history: normalizeHistory(a.history, status, dateApplied)
+  };
+}
+
+function normalizeSettings(raw) {
+  const s = raw && typeof raw === "object" ? raw : {};
+  const int = (v, def, min, max) => {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) && n >= min && n <= max ? n : def;
+  };
+  let presets = s.presets;
+  if (typeof presets === "string") {
+    try {
+      presets = JSON.parse(presets);
+    } catch {
+      presets = [];
+    }
+  }
+  const keys = ["q", "status", "location", "workMode", "referral"];
+  presets = (Array.isArray(presets) ? presets : [])
+    .filter((p) => p && typeof p === "object" && String(p.name || "").trim())
+    .map((p, i) => {
+      const f = {};
+      for (const k of keys) f[k] = String((p.f && p.f[k]) || "");
+      return { id: String(p.id || `p${Date.now()}${i}`), name: String(p.name).trim().slice(0, 40), f };
+    })
+    .slice(0, 12);
+  return {
+    ghostDays: int(s.ghostDays, DEFAULT_SETTINGS.ghostDays, 3, 90),
+    weeklyGoal: int(s.weeklyGoal, DEFAULT_SETTINGS.weeklyGoal, 1, 200),
+    presets
   };
 }
 
@@ -350,7 +467,6 @@ function normalizeState(raw) {
   }
 
   const apps = (Array.isArray(src.applications) ? src.applications : []).map(normalizeApp);
-  // Repair missing / duplicate IDs
   const seen = new Set();
   const needsId = [];
   for (const app of apps) {
@@ -367,7 +483,12 @@ function normalizeState(raw) {
     seen.add(app.id.toUpperCase());
   }
 
-  return { stages: stages.length ? stages : [...DEFAULT_STAGES], profile, applications: apps };
+  return {
+    stages: stages.length ? stages : [...DEFAULT_STAGES],
+    profile,
+    settings: normalizeSettings(src.settings),
+    applications: apps
+  };
 }
 
 function hasMeaningfulData(s) {
@@ -657,7 +778,10 @@ async function pullRemote() {
     throw new Error("Response was not JSON. Check the URL ends in /exec and access is 'Anyone'.");
   }
   if (body.status !== "success") throw new Error(body.message || "Sheet returned an error");
-  return normalizeState(body);
+  const next = normalizeState(body);
+  // Older Apps Script versions do not return settings: keep this browser's preferences.
+  if (!body.settings && state.settings) next.settings = normalizeSettings(state.settings);
+  return next;
 }
 
 function saveState(push = true) {
@@ -753,24 +877,34 @@ function getAllTags() {
   return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([tag]) => tag);
 }
 
+function currentFilterValues() {
+  return {
+    q: $("searchInput").value.trim(),
+    status: getCustomSelectValue($("filterStatus")),
+    location: getCustomSelectValue($("filterLocation")),
+    workMode: getCustomSelectValue($("filterWorkMode")),
+    referral: getCustomSelectValue($("filterReferral"))
+  };
+}
+
 function getFilteredApplications() {
-  const q = $("searchInput").value.trim().toLowerCase();
-  const status = getCustomSelectValue($("filterStatus"));
-  const location = getCustomSelectValue($("filterLocation"));
-  const workMode = getCustomSelectValue($("filterWorkMode"));
-  const referral = getCustomSelectValue($("filterReferral"));
+  const f = currentFilterValues();
+  const q = f.q.toLowerCase();
   const notifIds = dueOnlyFilter ? new Set(getNotifications().map((n) => n.app.id)) : null;
+  const preset = activePreset ? BUILTIN_PRESETS.find((p) => p.id === activePreset) : null;
 
   return state.applications.filter((app) => {
     if (notifIds && !notifIds.has(app.id)) return false;
-    if (status && app.status !== status) return false;
-    if (location && app.location !== location) return false;
-    if (workMode && app.workMode !== workMode) return false;
-    if (referral && app.referralStatus !== referral) return false;
+    if (preset && !preset.test(app)) return false;
+    if (f.status && app.status !== f.status) return false;
+    if (f.location && app.location !== f.location) return false;
+    if (f.workMode && app.workMode !== f.workMode) return false;
+    if (f.referral && app.referralStatus !== f.referral) return false;
     if (q) {
       const haystack = [
         app.id, app.portalId, app.company, app.role, app.location, app.workMode, app.source,
-        app.status, app.priority, app.referralStatus, app.hrContact, app.referrerContact, app.notes, ...app.tags
+        app.status, app.priority, app.referralStatus, app.hrContact, app.hrEmail, app.hrPhone,
+        app.referrerContact, app.notes, app.jdText, ...app.tags
       ].join(" ").toLowerCase();
       if (!haystack.includes(q)) return false;
     }
@@ -778,19 +912,17 @@ function getFilteredApplications() {
   });
 }
 
+function hasUiFilters() {
+  return Object.values(currentFilterValues()).some(Boolean);
+}
+
 function hasActiveFilters() {
-  return Boolean(
-    dueOnlyFilter ||
-      $("searchInput").value.trim() ||
-      getCustomSelectValue($("filterStatus")) ||
-      getCustomSelectValue($("filterLocation")) ||
-      getCustomSelectValue($("filterWorkMode")) ||
-      getCustomSelectValue($("filterReferral"))
-  );
+  return Boolean(dueOnlyFilter || activePreset || hasUiFilters());
 }
 
 function clearFilters() {
   dueOnlyFilter = false;
+  activePreset = null;
   $("searchInput").value = "";
   ["filterStatus", "filterLocation", "filterWorkMode", "filterReferral"].forEach((id) => setCustomSelectValue($(id), ""));
 }
@@ -837,16 +969,60 @@ function populateDropdowns() {
 /* ==========================================================================
    Notifications (today + overdue follow-ups)
    ========================================================================== */
+function lastActivityDate(app) {
+  const dates = app.history.map((h) => h.date).filter(isValidDateStr);
+  if (isValidDateStr(app.dateApplied)) dates.push(app.dateApplied);
+  return dates.sort().pop() || "";
+}
+
+function interviewDate(app) {
+  return app.interviewAt ? app.interviewAt.slice(0, 10) : "";
+}
+
+function hasUpcomingTouchpoint(app) {
+  return [app.followUpDate, app.referralFollowUp, interviewDate(app)].some((d) => {
+    const diff = dayDiff(d);
+    return diff !== null && diff >= 0;
+  });
+}
+
+function isGhostCandidate(app) {
+  if (!isActiveStatus(app.status) || hasUpcomingTouchpoint(app)) return false;
+  const last = lastActivityDate(app);
+  const idle = daysSince(last);
+  return idle !== null && idle >= state.settings.ghostDays;
+}
+
 function getNotifications() {
   const items = [];
   for (const app of state.applications) {
     if (isClosedStatus(app.status) || isSavedStatus(app.status)) continue;
+    let hasFollow = false;
     for (const [field, label] of [["followUpDate", "HR follow-up"], ["referralFollowUp", "Referral follow-up"]]) {
       const diff = dayDiff(app[field]);
-      if (diff !== null && diff <= 0) items.push({ app, label, date: app[field], diff });
+      if (diff !== null && diff <= 0) {
+        items.push({ kind: "follow", app, label, date: app[field], diff });
+        hasFollow = true;
+      }
+    }
+    const iDiff = dayDiff(interviewDate(app));
+    if (iDiff === 0 || iDiff === 1) items.push({ kind: "interview", app, label: "Interview", date: interviewDate(app), diff: iDiff });
+    if (!hasFollow && isGhostCandidate(app)) {
+      items.push({ kind: "ghost", app, label: "No response", date: lastActivityDate(app), diff: -daysSince(lastActivityDate(app)) });
     }
   }
   return items.sort((a, b) => a.diff - b.diff);
+}
+
+function fmtTime(interviewAt) {
+  if (!interviewAt) return "";
+  const d = new Date(interviewAt);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+}
+
+function fmtDateTime(interviewAt) {
+  if (!interviewAt) return "-";
+  return `${fmtDate(interviewAt.slice(0, 10))}, ${fmtTime(interviewAt)}`;
 }
 
 function renderNotifications() {
@@ -863,53 +1039,91 @@ function renderNotifications() {
       <div class="notif-empty">
         ${icon("bellOff", 22)}
         <p>You're all caught up</p>
-        <span>No follow-ups due today.</span>
+        <span>No interviews, follow-ups, or nudges today.</span>
       </div>`;
     return;
   }
 
-  const group = (title, list) =>
-    list.length
-      ? `<div class="notif-group-title">${title}<span>${list.length}</span></div>` +
-        list
-          .map(
-            (n) => `
-        <button type="button" class="notif-item" data-notif-id="${escapeHtml(n.app.id)}">
-          <span class="notif-icon ${n.diff < 0 ? "tone-err" : "tone-warn"}">${icon(n.diff < 0 ? "alert" : "clock", 16)}</span>
+  const itemHtml = (n) => {
+    const id = escapeHtml(n.app.id);
+    let tone = "warn";
+    let ic = "clock";
+    let badge = "Today";
+    let actions = "";
+    if (n.kind === "follow") {
+      tone = n.diff < 0 ? "err" : "warn";
+      ic = n.diff < 0 ? "alert" : "clock";
+      badge = n.diff < 0 ? `${-n.diff}d late` : "Today";
+    } else if (n.kind === "interview") {
+      tone = "accent";
+      ic = "calendar";
+      badge = `${n.diff === 0 ? "Today" : "Tomorrow"} ${fmtTime(n.app.interviewAt)}`;
+      actions = `<button type="button" class="pill-btn" data-ics-id="${id}">${icon("calendar", 12)} Add to calendar</button>`;
+    } else {
+      tone = "muted";
+      ic = "ghost";
+      badge = `${-n.diff}d idle`;
+      actions = `
+        <button type="button" class="pill-btn" data-nudge-follow="${id}">${icon("send", 12)} Follow up</button>
+        <button type="button" class="pill-btn" data-nudge-ghost="${id}">Mark Ghosted</button>`;
+    }
+    return `
+      <div class="notif-item">
+        <button type="button" class="notif-main" data-notif-id="${id}">
+          <span class="notif-icon tone-${tone}">${icon(ic, 16)}</span>
           <span class="notif-text">
             <span class="notif-line"><strong>${escapeHtml(n.label)}</strong> · ${escapeHtml(n.app.company || "Unknown")}</span>
-            <span class="notif-sub">${escapeHtml(n.app.role || "-")} · <span class="mono">${escapeHtml(n.app.id)}</span></span>
+            <span class="notif-sub">${escapeHtml(n.app.role || "-")} · <span class="mono">${id}</span></span>
           </span>
-          <span class="badge ${n.diff < 0 ? "tone-err" : "tone-warn"}">${n.diff < 0 ? `${-n.diff}d late` : "Today"}</span>
-        </button>`
-          )
-          .join("")
-      : "";
+          <span class="badge tone-${tone}">${escapeHtml(badge)}</span>
+        </button>
+        ${actions ? `<div class="notif-actions">${actions}</div>` : ""}
+      </div>`;
+  };
+  const group = (title, list) =>
+    list.length ? `<div class="notif-group-title">${title}<span>${list.length}</span></div>${list.map(itemHtml).join("")}` : "";
 
   $("notifBody").innerHTML =
-    group("Due today", items.filter((n) => n.diff === 0)) + group("Overdue", items.filter((n) => n.diff < 0));
+    group("Interviews", items.filter((n) => n.kind === "interview")) +
+    group("Due today", items.filter((n) => n.kind === "follow" && n.diff === 0)) +
+    group("Overdue", items.filter((n) => n.kind === "follow" && n.diff < 0)) +
+    group(`Needs a nudge (${state.settings.ghostDays}d+ silent)`, items.filter((n) => n.kind === "ghost"));
+}
+
+function togglePopover(btnId, panelId, onOpen) {
+  const panel = $(panelId);
+  const wasHidden = panel.classList.contains("hidden");
+  closePopovers();
+  if (!wasHidden) return;
+  closeSelect(false);
+  if (onOpen) onOpen();
+  panel.classList.remove("hidden");
+  $(btnId).setAttribute("aria-expanded", "true");
 }
 
 function toggleNotifPanel() {
-  const panel = $("notifPanel");
-  if (panel.classList.contains("hidden")) {
-    closeSelect(false);
-    renderNotifications();
-    panel.classList.remove("hidden");
-    $("notifBtn").setAttribute("aria-expanded", "true");
-  } else {
-    closeNotifPanel();
-  }
+  togglePopover("notifBtn", "notifPanel", renderNotifications);
+}
+
+function closePopovers() {
+  [["notifBtn", "notifPanel"], ["linksBtn", "linksPanel"]].forEach(([b, p]) => {
+    $(p)?.classList.add("hidden");
+    $(b)?.setAttribute("aria-expanded", "false");
+  });
+}
+
+function anyPopoverOpen() {
+  return ["notifPanel", "linksPanel"].some((p) => $(p) && !$(p).classList.contains("hidden"));
 }
 
 function closeNotifPanel() {
-  $("notifPanel")?.classList.add("hidden");
-  $("notifBtn")?.setAttribute("aria-expanded", "false");
+  closePopovers();
 }
 
 function focusApplication(id) {
-  closeNotifPanel();
+  closePopovers();
   switchView("tracker");
+  if (trackerMode !== "table") setTrackerMode("table", false);
   if (!getFilteredApplications().some((a) => a.id === id)) clearFilters();
   expandedIds.add(id);
   renderTracker();
@@ -995,12 +1209,15 @@ function renderTrackerProfileCard() {
    ========================================================================== */
 function nextFollowUp(app) {
   const candidates = [
+    { label: "Interview", date: interviewDate(app) },
     { label: "HR", date: app.followUpDate },
     { label: "Referral", date: app.referralFollowUp }
   ].filter((c) => isValidDateStr(c.date));
   if (!candidates.length) return null;
-  candidates.sort((a, b) => dayDiff(a.date) - dayDiff(b.date));
-  return candidates[0];
+  const upcoming = candidates.filter((c) => dayDiff(c.date) >= 0);
+  const pool = upcoming.length ? upcoming : candidates;
+  pool.sort((a, b) => Math.abs(dayDiff(a.date)) - Math.abs(dayDiff(b.date)));
+  return pool[0];
 }
 
 function rowHtml(app) {
@@ -1008,19 +1225,21 @@ function rowHtml(app) {
   const days = daysSince(app.dateApplied);
   const next = nextFollowUp(app);
   const closed = isClosedStatus(app.status);
+  const id = escapeHtml(app.id);
   const followCell = next
     ? `<div class="cell-title cell-date">${escapeHtml(fmtDate(next.date))}</div>
        <div class="cell-sub">${escapeHtml(next.label)} ${urgencyBadge(next.date, app.status)}</div>`
     : `<span class="cell-sub">-</span>`;
 
   return `
-    <tr class="app-row prio-${escapeHtml(app.priority.toLowerCase())} ${expanded ? "is-expanded" : ""}" data-row-id="${escapeHtml(app.id)}">
-      <td class="col-id" data-label="ID"><span class="id-badge mono">${escapeHtml(app.id)}</span></td>
+    <tr class="app-row prio-${escapeHtml(app.priority.toLowerCase())} ${expanded ? "is-expanded" : ""} ${selectedIds.has(app.id) ? "is-selected" : ""}" data-row-id="${id}">
+      <td class="col-check"><input type="checkbox" class="row-check" data-select-id="${id}" ${selectedIds.has(app.id) ? "checked" : ""} aria-label="Select ${id}" /></td>
+      <td class="col-id" data-label="ID"><span class="id-badge mono">${id}</span></td>
       <td class="col-main">
         <div class="cell-title">${escapeHtml(app.role || "-")}</div>
         <div class="cell-sub"><span class="prio-dot" title="${escapeHtml(app.priority)} priority"></span>${escapeHtml(app.company || "-")}</div>
       </td>
-      <td class="col-stage" data-label="Stage"><div class="c-select c-select-sm stage-select" data-stage-id="${escapeHtml(app.id)}"></div></td>
+      <td class="col-stage" data-label="Stage"><div class="c-select c-select-sm stage-select" data-stage-id="${id}"></div></td>
       <td class="col-loc" data-label="Location">
         <div class="cell-title">${escapeHtml(app.location || "-")}</div>
         <div class="cell-sub">${escapeHtml(app.workMode || "-")}</div>
@@ -1031,20 +1250,21 @@ function rowHtml(app) {
       </td>
       <td class="col-follow" data-label="Next follow-up">${followCell}</td>
       <td class="col-expand">
-        <button type="button" class="expand-btn" data-toggle-id="${escapeHtml(app.id)}" aria-expanded="${expanded}" aria-label="${expanded ? "Collapse" : "Expand"} details for ${escapeHtml(app.id)}">
+        <button type="button" class="expand-btn" data-toggle-id="${id}" aria-expanded="${expanded}" aria-label="${expanded ? "Collapse" : "Expand"} details for ${id}">
           ${icon("plus", 16, "ic-plus")}${icon("minus", 16, "ic-minus")}
         </button>
       </td>
     </tr>`;
 }
 
+/** Key/value pair for the details card. The label is formatted for display ("list_id" -> "List Id"). */
 function kv(label, valueHtml, copyValue = "") {
   const displayLabel = formatLabel(label);
   return `
     <div class="kv">
       <span class="kv-key">${escapeHtml(displayLabel)}</span>
       <span class="kv-val">${valueHtml}</span>
-      ${copyValue ? `<button type="button" class="copy-btn" data-copy="${escapeHtml(copyValue)}" aria-label="Copy ${escapeHtml(label)}" title="Copy">${icon("copy", 12)}</button>` : ""}
+      ${copyValue ? `<button type="button" class="copy-btn" data-copy="${escapeHtml(copyValue)}" aria-label="Copy ${escapeHtml(displayLabel)}" title="Copy">${icon("copy", 12)}</button>` : ""}
     </div>`;
 }
 
@@ -1052,10 +1272,62 @@ function field(label, valueHtml) {
   return `<div class="dfield"><span class="dfield-label">${escapeHtml(label)}</span><span class="dfield-val">${valueHtml}</span></div>`;
 }
 
+function followUpEmail(app) {
+  const p = state.profile;
+  const lines = [
+    `Hi ${app.hrContact || "there"},`,
+    "",
+    `I hope you are doing well. I applied for the ${app.role || "open"} position at ${app.company || "your company"}${isValidDateStr(app.dateApplied) ? ` on ${fmtDate(app.dateApplied)}` : ""}${app.portalId ? ` (application ID: ${app.portalId})` : ""} and wanted to follow up on its status.`,
+    "",
+    "I remain very interested in the role and would be glad to share anything else you need from me."
+  ];
+  const links = [];
+  if (safeUrl(p.linkedinUrl)) links.push(`LinkedIn: ${safeUrl(p.linkedinUrl)}`);
+  if (safeUrl(p.githubUrl)) links.push(`GitHub: ${safeUrl(p.githubUrl)}`);
+  if (safeUrl(p.resumeUrl)) links.push(`Resume: ${safeUrl(p.resumeUrl)}`);
+  if (links.length) lines.push("", ...links);
+  lines.push("", "Thank you for your time.", "", "Best regards,");
+  const subject = `Follow-up: ${app.role || "Application"} at ${app.company || ""}`.trim();
+  return { subject, body: lines.join("\n") };
+}
+
+function followUpMailto(app) {
+  if (!isValidEmail(app.hrEmail)) return "";
+  const { subject, body } = followUpEmail(app);
+  return `mailto:${encodeURIComponent(app.hrEmail)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
+
+function timelineHtml(app) {
+  const h = app.history;
+  return `<ol class="timeline">${h
+    .map((x, i) => {
+      const nextDate = h[i + 1]?.date;
+      let span = "";
+      if (x.date && nextDate) {
+        const d = Math.max(0, dayDiff(nextDate) - dayDiff(x.date));
+        span = ` · ${d}d`;
+      } else if (x.date && i === h.length - 1) {
+        span = ` · ${daysSince(x.date)}d in stage`;
+      }
+      return `
+        <li class="tl-item ${i === h.length - 1 ? "is-current" : ""}">
+          <span class="tl-dot tone-${statusTone(x.stage)}"></span>
+          <div class="tl-body">
+            <span class="tl-stage">${escapeHtml(x.stage)}</span>
+            <span class="tl-date">${x.date ? escapeHtml(fmtDate(x.date)) : "Date unknown"}${span}</span>
+          </div>
+        </li>`;
+    })
+    .join("")}</ol>`;
+}
+
 function detailHtml(app) {
+  const id = escapeHtml(app.id);
   const jobUrl = safeUrl(app.jobUrl);
+  const hrLi = safeUrl(app.hrLinkedin);
   const days = daysSince(app.dateApplied);
   const cur = state.profile.currentCtc;
+  const target = state.profile.expectedCtc;
   const hikeBase = app.offeredCtc ?? app.expectedCtc;
   const hike = cur && hikeBase != null ? (((hikeBase - cur) / cur) * 100).toFixed(1) : null;
   const tags = app.tags.length ? app.tags.map((t) => `<span class="tag-chip">${escapeHtml(t)}</span>`).join("") : `<span class="muted">No tags</span>`;
@@ -1063,10 +1335,17 @@ function detailHtml(app) {
   const notes = app.notes || "";
   const longNotes = notes.length > NOTES_CLAMP;
   const notesOpen = expandedNotes.has(app.id);
+  const muted = (t = "-") => `<span class="muted">${t}</span>`;
+  const copyBtn = (v, label) => `<button type="button" class="copy-btn inline" data-copy="${escapeHtml(v)}" aria-label="Copy ${escapeHtml(label)}" title="Copy">${icon("copy", 12)}</button>`;
+  const mailto = followUpMailto(app);
+  const email = followUpEmail(app);
+  const iDiff = dayDiff(interviewDate(app));
+  const interviewBadge =
+    iDiff === null ? "" : iDiff < 0 ? `<span class="badge tone-muted">Done</span>` : iDiff === 0 ? `<span class="badge tone-warn">Today</span>` : `<span class="badge tone-accent">In ${iDiff}d</span>`;
 
   return `
-    <tr class="detail-row" data-detail-for="${escapeHtml(app.id)}">
-      <td colspan="7">
+    <tr class="detail-row" data-detail-for="${id}">
+      <td colspan="8">
         <div class="detail prio-${escapeHtml(app.priority.toLowerCase())}">
           <div class="detail-left">
             <section class="dcard">
@@ -1078,29 +1357,39 @@ function detailHtml(app) {
 
             <div class="detail-pair">
               <section class="dcard">
-                <div class="card-label">People &amp; referral</div>
-                ${field("HR contact", app.hrContact ? `${escapeHtml(app.hrContact)} <button type="button" class="copy-btn inline" data-copy="${escapeHtml(app.hrContact)}" aria-label="Copy HR contact" title="Copy">${icon("copy", 12)}</button>` : '<span class="muted">-</span>')}
+                <div class="card-label">Recruiter &amp; referral</div>
+                ${field("Recruiter", app.hrContact ? `${escapeHtml(app.hrContact)} ${copyBtn(app.hrContact, "recruiter name")}` : muted())}
+                ${field("Email", isValidEmail(app.hrEmail) ? `<a href="mailto:${escapeHtml(app.hrEmail)}">${escapeHtml(app.hrEmail)}</a> ${copyBtn(app.hrEmail, "recruiter email")}` : muted())}
+                ${field("LinkedIn", hrLi ? `<a href="${escapeHtml(hrLi)}" target="_blank" rel="noopener noreferrer">Profile ${icon("external", 11)}</a>` : muted())}
+                ${field("Phone", app.hrPhone ? `<a href="tel:${escapeHtml(app.hrPhone.replace(/[^\d+]/g, ""))}">${escapeHtml(app.hrPhone)}</a> ${copyBtn(app.hrPhone, "phone")}` : muted())}
                 ${field("Referral", `<span class="badge tone-${refTone}">${escapeHtml(app.referralStatus || "N/A")}</span>`)}
-                ${field("Referrer", app.referrerContact ? escapeHtml(app.referrerContact) : '<span class="muted">-</span>')}
+                ${field("Referrer", app.referrerContact ? escapeHtml(app.referrerContact) : muted())}
               </section>
               <section class="dcard">
                 <div class="card-label">Compensation</div>
                 ${field("Expected", `<span class="mono">${fmtLpa(app.expectedCtc)}</span>`)}
                 ${field("Offered", `<span class="mono">${fmtLpa(app.offeredCtc)}</span>`)}
-                ${field(app.offeredCtc != null ? "Hike vs current" : "Expected hike", hike !== null ? `<span class="mono ${Number(hike) >= 0 ? "text-ok" : "text-err"}">${Number(hike) >= 0 ? "+" : ""}${hike}%</span>` : '<span class="muted">Add current CTC in Profile</span>')}
+                ${field(app.offeredCtc != null ? "Hike vs current" : "Expected hike", hike !== null ? `<span class="mono ${Number(hike) >= 0 ? "text-ok" : "text-err"}">${Number(hike) >= 0 ? "+" : ""}${hike}%</span>` : muted("Add current CTC in Profile"))}
+                ${target != null && hikeBase != null ? field("vs target", `<span class="mono ${hikeBase >= target ? "text-ok" : "text-err"}">${hikeBase >= target ? "+" : ""}${(hikeBase - target).toFixed(1)} LPA</span>`) : ""}
               </section>
             </div>
+
+            <section class="dcard">
+              <div class="card-label">Stage history</div>
+              ${timelineHtml(app)}
+            </section>
           </div>
 
           <div class="detail-right">
             <section class="dcard">
-              <div class="card-label">Follow-ups</div>
-              ${field("HR follow-up", isValidDateStr(app.followUpDate) ? `${escapeHtml(fmtDate(app.followUpDate))} ${urgencyBadge(app.followUpDate, app.status)}` : '<span class="muted">Not set</span>')}
-              ${field("Referral follow-up", isValidDateStr(app.referralFollowUp) ? `${escapeHtml(fmtDate(app.referralFollowUp))} ${urgencyBadge(app.referralFollowUp, app.status)}` : '<span class="muted">Not set</span>')}
+              <div class="card-label">Schedule</div>
+              ${field("Interview", app.interviewAt ? `${escapeHtml(fmtDateTime(app.interviewAt))} ${isClosedStatus(app.status) ? "" : interviewBadge}` : muted("Not scheduled"))}
+              ${field("HR follow-up", isValidDateStr(app.followUpDate) ? `${escapeHtml(fmtDate(app.followUpDate))} ${urgencyBadge(app.followUpDate, app.status)}` : muted("Not set"))}
+              ${field("Referral follow-up", isValidDateStr(app.referralFollowUp) ? `${escapeHtml(fmtDate(app.referralFollowUp))} ${urgencyBadge(app.referralFollowUp, app.status)}` : muted("Not set"))}
             </section>
 
             <section class="dcard meta-card">
-              ${kv("list_id", `<span class="mono">${escapeHtml(app.id)}</span>`, app.id)}
+              ${kv("list_id", `<span class="mono">${id}</span>`, app.id)}
               ${kv("portal_id", app.portalId ? `<span class="mono">${escapeHtml(app.portalId)}</span>` : '<span class="mono muted">none</span>', app.portalId)}
               ${kv("applied", `<span class="mono">${escapeHtml(app.dateApplied || "none")}</span>`)}
               ${kv("days", `<span class="mono">${days !== null ? days : "-"}</span>`)}
@@ -1110,23 +1399,43 @@ function detailHtml(app) {
             </section>
 
             <div class="detail-actions">
-              <button type="button" class="btn btn-secondary btn-sm" data-edit-id="${escapeHtml(app.id)}">${icon("edit", 14)} Edit</button>
-              ${jobUrl ? `<a class="btn btn-outline-accent btn-sm" href="${escapeHtml(jobUrl)}" target="_blank" rel="noopener noreferrer">Open job posting ${icon("external", 13)}</a>` : ""}
+              <button type="button" class="btn btn-secondary btn-sm" data-edit-id="${id}">${icon("edit", 14)} Edit</button>
+              ${jobUrl ? `<a class="btn btn-outline-accent btn-sm" href="${escapeHtml(jobUrl)}" target="_blank" rel="noopener noreferrer">Job posting ${icon("external", 13)}</a>` : ""}
+              ${mailto ? `<a class="btn btn-secondary btn-sm" href="${escapeHtml(mailto)}">${icon("send", 14)} Email follow-up</a>` : ""}
+              <button type="button" class="btn btn-secondary btn-sm" data-copy="${escapeHtml(email.body)}">${icon("copy", 14)} Copy follow-up text</button>
+              ${app.interviewAt ? `<button type="button" class="btn btn-secondary btn-sm" data-ics-id="${id}">${icon("calendar", 14)} Add to calendar</button>` : ""}
             </div>
           </div>
+
+          ${
+            app.jdText
+              ? `<details class="dcard detail-jd">
+                   <summary><span class="card-label">Job description snapshot</span><span class="jd-meta">${app.jdText.length.toLocaleString("en-IN")} chars</span>${icon("chevron", 14, "jd-chevron")}</summary>
+                   <div class="jd-text">${escapeHtml(app.jdText)}</div>
+                 </details>`
+              : ""
+          }
 
           <section class="dcard detail-notes">
             <div class="card-label">Notes</div>
             ${
               notes
                 ? `<div class="notes-text ${longNotes && !notesOpen ? "clamped" : ""}">${escapeHtml(notes)}</div>
-                   ${longNotes ? `<button type="button" class="pill-btn" data-notes-toggle="${escapeHtml(app.id)}">${notesOpen ? "Show less" : `Show full text (${notes.length} chars)`}</button>` : ""}`
+                   ${longNotes ? `<button type="button" class="pill-btn" data-notes-toggle="${id}">${notesOpen ? "Show less" : `Show full text (${notes.length} chars)`}</button>` : ""}`
                 : '<div class="muted">No notes yet.</div>'
             }
           </section>
         </div>
       </td>
     </tr>`;
+}
+
+function setAppStage(app, stage) {
+  if (!app || app.status === stage) return false;
+  app.status = stage;
+  app.history.push({ stage, date: todayStr() });
+  if (app.history.length > 50) app.history = app.history.slice(-50);
+  return true;
 }
 
 function initStageSelect(el) {
@@ -1140,7 +1449,7 @@ function initStageSelect(el) {
     opts,
     app.status,
     async (newStage) => {
-      app.status = newStage;
+      setAppStage(app, newStage);
       showToast(`${app.id} moved to ${newStage}`, "ok");
       renderAll();
       await saveState(true);
@@ -1149,30 +1458,335 @@ function initStageSelect(el) {
   );
 }
 
+function setTrackerMode(mode, render = true) {
+  trackerMode = mode === "board" ? "board" : "table";
+  try {
+    localStorage.setItem(MODE_KEY, trackerMode);
+  } catch {
+    /* ignore */
+  }
+  if (render) renderTracker();
+}
+
 function renderTracker() {
   cleanupStageSelects();
   const list = getFilteredApplications();
   const total = state.applications.length;
+  const board = trackerMode === "board";
 
   $("resultsCount").textContent = `${list.length} of ${total} application${total === 1 ? "" : "s"}`;
   $("clearFiltersBtn").classList.toggle("hidden", !hasActiveFilters());
   $("dueFilterChip").classList.toggle("hidden", !dueOnlyFilter);
   $("searchInput").classList.toggle("is-active", Boolean($("searchInput").value.trim()));
+  $("modeTableBtn").classList.toggle("active", !board);
+  $("modeBoardBtn").classList.toggle("active", board);
+  $("modeTableBtn").setAttribute("aria-pressed", String(!board));
+  $("modeBoardBtn").setAttribute("aria-pressed", String(board));
+  renderPresets();
+
+  const visible = new Set(list.map((a) => a.id));
+  for (const id of [...selectedIds]) if (!visible.has(id)) selectedIds.delete(id);
 
   const allExpanded = list.length > 0 && list.every((a) => expandedIds.has(a.id));
   $("expandAllBtn").textContent = allExpanded ? "Collapse all" : "Expand all";
-  $("expandAllBtn").classList.toggle("hidden", list.length === 0);
+  $("expandAllBtn").classList.toggle("hidden", list.length === 0 || board);
 
   const isEmpty = list.length === 0;
   $("emptyState").classList.toggle("hidden", !isEmpty);
-  $("tableWrap").classList.toggle("hidden", isEmpty);
+  $("tableWrap").classList.toggle("hidden", isEmpty || board);
+  $("boardWrap").classList.toggle("hidden", isEmpty || !board);
   if (isEmpty) {
     $("tableBody").innerHTML = "";
+    $("boardWrap").innerHTML = "";
+  } else if (board) {
+    $("tableBody").innerHTML = "";
+    renderBoard(list);
+  } else {
+    $("boardWrap").innerHTML = "";
+    $("tableBody").innerHTML = list.map((app) => rowHtml(app) + (expandedIds.has(app.id) ? detailHtml(app) : "")).join("");
+    document.querySelectorAll("#tableBody [data-stage-id]").forEach(initStageSelect);
+  }
+  updateSelectAll(list);
+  renderBulkBar();
+}
+
+/* ---------- Kanban board ---------- */
+function boardCardHtml(app) {
+  const id = escapeHtml(app.id);
+  const next = nextFollowUp(app);
+  const days = daysSince(app.dateApplied);
+  const iDiff = dayDiff(interviewDate(app));
+  return `
+    <article class="board-card prio-${escapeHtml(app.priority.toLowerCase())}" draggable="true" data-card-id="${id}" tabindex="0" aria-label="${escapeHtml(`${app.role} at ${app.company}`)}">
+      <div class="board-card-top">
+        <span class="id-badge mono">${id}</span>
+        <span class="prio-dot" title="${escapeHtml(app.priority)} priority"></span>
+      </div>
+      <div class="board-card-title">${escapeHtml(app.role || "-")}</div>
+      <div class="board-card-sub">${escapeHtml(app.company || "-")}${app.location ? ` · ${escapeHtml(app.location)}` : ""}</div>
+      ${
+        iDiff !== null && iDiff >= 0 && !isClosedStatus(app.status)
+          ? `<div class="board-chip tone-accent">${icon("calendar", 12)} ${escapeHtml(iDiff === 0 ? "Today" : iDiff === 1 ? "Tomorrow" : fmtDate(interviewDate(app)))} ${escapeHtml(fmtTime(app.interviewAt))}</div>`
+          : next && next.label !== "Interview"
+            ? `<div class="board-chip-row">${escapeHtml(next.label)} ${urgencyBadge(next.date, app.status)}</div>`
+            : ""
+      }
+      <div class="board-card-foot">
+        <div class="c-select c-select-xs stage-select" data-stage-id="${id}"></div>
+        <span class="board-days">${days !== null ? `${days}d` : ""}</span>
+        <button type="button" class="icon-btn xs" data-edit-id="${id}" aria-label="Edit ${id}" title="Edit">${icon("edit", 13)}</button>
+      </div>
+    </article>`;
+}
+
+function renderBoard(list) {
+  const cols = [...state.stages];
+  for (const a of list) if (!cols.includes(a.status)) cols.push(a.status);
+  $("boardWrap").innerHTML = cols
+    .map((stage) => {
+      const items = list.filter((a) => a.status === stage);
+      return `
+        <section class="board-col" data-col-stage="${escapeHtml(stage)}">
+          <header class="board-col-head">
+            <span class="stage-dot tone-${statusTone(stage)}"></span>
+            <span class="board-col-name">${escapeHtml(stage)}</span>
+            <span class="board-col-count">${items.length}</span>
+          </header>
+          <div class="board-list" data-drop-stage="${escapeHtml(stage)}">
+            ${items.map(boardCardHtml).join("") || '<div class="board-empty">Drop here</div>'}
+          </div>
+        </section>`;
+    })
+    .join("");
+  document.querySelectorAll("#boardWrap [data-stage-id]").forEach(initStageSelect);
+}
+
+/* ---------- Bulk selection ---------- */
+function updateSelectAll(list) {
+  const box = $("selectAllBox");
+  if (!box) return;
+  const n = list.filter((a) => selectedIds.has(a.id)).length;
+  box.checked = list.length > 0 && n === list.length;
+  box.indeterminate = n > 0 && n < list.length;
+}
+
+function renderBulkBar() {
+  const show = selectedIds.size > 0 && trackerMode === "table";
+  $("bulkBar").classList.toggle("hidden", !show);
+  if (!show) return;
+  $("bulkCount").textContent = `${selectedIds.size} selected`;
+  initCustomSelect(
+    $("bulkStage"),
+    [{ label: "Move to stage…", value: "" }, ...state.stages.map((s) => ({ label: s, value: s }))],
+    "",
+    async (stage) => {
+      if (!stage) return;
+      let moved = 0;
+      for (const id of selectedIds) moved += setAppStage(state.applications.find((a) => a.id === id), stage) ? 1 : 0;
+      showToast(`Moved ${moved} application${moved === 1 ? "" : "s"} to ${stage}`, "ok");
+      renderAll();
+      await saveState(true);
+    },
+    { ariaLabel: "Move selected to stage" }
+  );
+}
+
+/* ---------- Saved filter presets ---------- */
+function presetMatches(p) {
+  const cur = currentFilterValues();
+  return Object.keys(cur).every((k) => (cur[k] || "") === (p.f[k] || ""));
+}
+
+function renderPresets() {
+  const custom = state.settings.presets;
+  const builtins = BUILTIN_PRESETS.map((p) => {
+    const count = state.applications.filter(p.test).length;
+    return `<button type="button" class="preset-chip ${activePreset === p.id ? "is-active" : ""}" data-preset-builtin="${p.id}" aria-pressed="${activePreset === p.id}">${escapeHtml(p.name)}<span class="preset-count">${count}</span></button>`;
+  }).join("");
+  const customs = custom
+    .map((p) => {
+      const on = !activePreset && presetMatches(p);
+      return `<span class="preset-chip custom ${on ? "is-active" : ""}">
+        <button type="button" class="preset-apply" data-preset-custom="${escapeHtml(p.id)}" aria-pressed="${on}">${icon("bookmark", 12)} ${escapeHtml(p.name)}</button>
+        <button type="button" class="preset-del" data-preset-del="${escapeHtml(p.id)}" aria-label="Delete view ${escapeHtml(p.name)}" title="Delete view">${icon("x", 11)}</button>
+      </span>`;
+    })
+    .join("");
+  const canSave = hasUiFilters() && !custom.some(presetMatches);
+  $("presetRow").innerHTML = `
+    <span class="preset-label">Quick views</span>
+    ${builtins}${customs}
+    ${canSave ? `<button type="button" class="preset-save" data-preset-save>${icon("plus", 12)} Save current view</button>` : ""}`;
+}
+
+/* ---------- Undo-able delete ---------- */
+async function deleteApplications(ids) {
+  const removed = [];
+  state.applications.forEach((a, index) => {
+    if (ids.includes(a.id)) removed.push({ app: a, index });
+  });
+  if (!removed.length) return;
+  state.applications = state.applications.filter((a) => !ids.includes(a.id));
+  ids.forEach((id) => {
+    expandedIds.delete(id);
+    expandedNotes.delete(id);
+    selectedIds.delete(id);
+  });
+  renderAll();
+  const label = removed.length === 1 ? `Deleted ${removed[0].app.id}` : `Deleted ${removed.length} applications`;
+  showToast(label, "ok", {
+    label: "Undo",
+    onClick: async () => {
+      for (const r of removed.sort((a, b) => a.index - b.index)) {
+        if (state.applications.some((a) => a.id === r.app.id)) continue;
+        state.applications.splice(Math.min(r.index, state.applications.length), 0, r.app);
+      }
+      renderAll();
+      showToast(`Restored ${removed.length === 1 ? removed[0].app.id : `${removed.length} applications`}`, "ok");
+      await saveState(true);
+    }
+  });
+  await saveState(true);
+}
+
+/* ---------- Calendar (.ics) ---------- */
+function icsEscape(s) {
+  return String(s || "").replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n");
+}
+
+function icsFold(line) {
+  const out = [];
+  let rest = line;
+  while (rest.length > 74) {
+    out.push(rest.slice(0, 74));
+    rest = ` ${rest.slice(74)}`;
+  }
+  out.push(rest);
+  return out.join("\r\n");
+}
+
+function icsLocal(d) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}T${p(d.getHours())}${p(d.getMinutes())}00`;
+}
+
+function buildIcs(app) {
+  const start = new Date(app.interviewAt);
+  const end = new Date(start.getTime() + 60 * 60000);
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+  const jobUrl = safeUrl(app.jobUrl);
+  const desc = [
+    `Stage: ${app.status}`,
+    app.hrContact ? `Recruiter: ${app.hrContact}${app.hrEmail ? ` (${app.hrEmail})` : ""}` : "",
+    app.portalId ? `Portal ID: ${app.portalId}` : "",
+    jobUrl ? `Job posting: ${jobUrl}` : "",
+    `Tracker ID: ${app.id}`
+  ].filter(Boolean).join("\n");
+  const lines = [
+    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Job Tracker//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
+    "BEGIN:VEVENT",
+    `UID:${app.id}-${icsLocal(start)}@job-tracker`,
+    `DTSTAMP:${stamp}`,
+    `DTSTART:${icsLocal(start)}`,
+    `DTEND:${icsLocal(end)}`,
+    `SUMMARY:${icsEscape(`Interview: ${app.role} at ${app.company}`)}`,
+    `DESCRIPTION:${icsEscape(desc)}`,
+    jobUrl ? `URL:${jobUrl}` : "",
+    "BEGIN:VALARM", "TRIGGER:-PT30M", "ACTION:DISPLAY", `DESCRIPTION:${icsEscape(`Interview with ${app.company} in 30 minutes`)}`, "END:VALARM",
+    "END:VEVENT", "END:VCALENDAR"
+  ].filter(Boolean);
+  return lines.map(icsFold).join("\r\n") + "\r\n";
+}
+
+function downloadIcs(id) {
+  const app = state.applications.find((a) => a.id === id);
+  if (!app || !app.interviewAt) {
+    showToast("No interview time set", "err");
     return;
   }
+  downloadBlob(new Blob([buildIcs(app)], { type: "text/calendar;charset=utf-8" }), `${app.id}-interview.ics`);
+  showToast("Calendar file downloaded. Open it to add the event.", "ok");
+}
 
-  $("tableBody").innerHTML = list.map((app) => rowHtml(app) + (expandedIds.has(app.id) ? detailHtml(app) : "")).join("");
-  document.querySelectorAll("#tableBody [data-stage-id]").forEach(initStageSelect);
+/* ---------- Quick links popover ---------- */
+function renderQuickLinks() {
+  const links = profileLinks(state.profile);
+  if (!links.length) {
+    $("linksBody").innerHTML = `
+      <div class="notif-empty">
+        ${icon("link", 22)}
+        <p>No links yet</p>
+        <span>Add LinkedIn, GitHub, Gmail, and resume in Profile.</span>
+        <button type="button" class="btn btn-secondary btn-xs" data-goto-profile>Open profile</button>
+      </div>`;
+    $("linksFoot").classList.add("hidden");
+    return;
+  }
+  $("linksBody").innerHTML = links
+    .map(
+      (l) => `
+      <div class="qlink">
+        <span class="qlink-icon">${icon(l.icon, 16)}</span>
+        <span class="qlink-text"><strong>${escapeHtml(l.icon === "mail" ? "Gmail" : l.label)}</strong><span class="qlink-val">${escapeHtml(l.copy)}</span></span>
+        <a class="icon-btn xs" href="${escapeHtml(l.href)}" ${l.href.startsWith("mailto:") ? "" : 'target="_blank" rel="noopener noreferrer"'} aria-label="Open ${escapeHtml(l.label)}" title="Open">${icon("external", 13)}</a>
+        <button type="button" class="icon-btn xs accent" data-copy="${escapeHtml(l.copy)}" aria-label="Copy ${escapeHtml(l.label)}" title="Copy">${icon("copy", 13)}</button>
+      </div>`
+    )
+    .join("");
+  const all = links.map((l) => `${l.icon === "mail" ? "Email" : l.label}: ${l.copy}`).join("\n");
+  $("linksFoot").classList.remove("hidden");
+  $("linksCopyAllBtn").dataset.copy = all;
+}
+
+/* ---------- Duplicate detection ---------- */
+function normKey(s) {
+  return String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function findDuplicate(company, role, excludeId) {
+  const c = normKey(company);
+  const r = normKey(role);
+  if (!c || !r) return null;
+  return state.applications.find((a) => a.id !== excludeId && normKey(a.company) === c && normKey(a.role) === r) || null;
+}
+
+function updateDupWarning() {
+  const dup = findDuplicate($("fieldCompany").value, $("fieldRole").value, editingId);
+  const box = $("dupWarning");
+  box.classList.toggle("hidden", !dup);
+  if (dup) {
+    box.innerHTML = `${icon("alert", 14)}<span>Possible duplicate of <strong class="mono">${escapeHtml(dup.id)}</strong> (${escapeHtml(dup.status)}${isValidDateStr(dup.dateApplied) ? `, applied ${escapeHtml(fmtDate(dup.dateApplied))}` : ""}).</span>`;
+  }
+}
+
+/* ---------- Preferences ---------- */
+function renderPrefs() {
+  $("prefWeeklyGoal").value = state.settings.weeklyGoal;
+  $("prefGhostDays").value = state.settings.ghostDays;
+  clearFieldErrors($("prefsForm"));
+}
+
+async function handlePrefsSubmit(e) {
+  e.preventDefault();
+  clearFieldErrors($("prefsForm"));
+  const goal = Number($("prefWeeklyGoal").value);
+  const ghost = Number($("prefGhostDays").value);
+  let bad = false;
+  if (!Number.isInteger(goal) || goal < 1 || goal > 200) {
+    setFieldError("prefWeeklyGoal", "Enter a whole number from 1 to 200");
+    bad = true;
+  }
+  if (!Number.isInteger(ghost) || ghost < 3 || ghost > 90) {
+    setFieldError("prefGhostDays", "Enter a whole number from 3 to 90");
+    bad = true;
+  }
+  if (bad) return;
+  state.settings.weeklyGoal = goal;
+  state.settings.ghostDays = ghost;
+  $("prefsSavedNote").textContent = "Saved";
+  renderAll();
+  showToast("Preferences saved", "ok");
+  await saveState(true);
 }
 
 function toggleRow(id) {
@@ -1182,7 +1796,7 @@ function toggleRow(id) {
   const btn = row.querySelector(".expand-btn");
   if (expandedIds.has(id)) {
     expandedIds.delete(id);
-    row.nextElementSibling?.matches(".detail-row") && row.nextElementSibling.remove();
+    if (row.nextElementSibling && row.nextElementSibling.matches(".detail-row")) row.nextElementSibling.remove();
     row.classList.remove("is-expanded");
     btn.setAttribute("aria-expanded", "false");
     btn.setAttribute("aria-label", `Expand details for ${id}`);
@@ -1200,7 +1814,187 @@ function toggleRow(id) {
 /* ==========================================================================
    Stats
    ========================================================================== */
+function stageLevel(stage) {
+  const k = statusKey(stage);
+  if (!k || k === "saved") return 0;
+  if (k.includes("offer")) return 6;
+  if (k.includes("hr round") || k.includes("round 3") || k.includes("final")) return 5;
+  if (k.includes("round 2")) return 4;
+  if (k.includes("round 1")) return 3;
+  if (k.includes("oa") || k.includes("assignment") || k.includes("screen")) return 2;
+  if (CLOSED_KEYWORDS.some((w) => k.includes(w))) return 1;
+  return 1;
+}
+
+function reachedLevel(app) {
+  let lvl = 0;
+  for (const s of [...app.history.map((h) => h.stage), app.status]) lvl = Math.max(lvl, stageLevel(s));
+  if (!isSavedStatus(app.status)) lvl = Math.max(lvl, 1);
+  return lvl;
+}
+
+function gotResponse(app) {
+  const k = statusKey(app.status);
+  return reachedLevel(app) >= 2 || k.includes("rejected") || k.includes("not selected") || k.includes("declined");
+}
+
+const FUNNEL_STEPS = [
+  { level: 1, label: "Applied" },
+  { level: 2, label: "OA / Screening" },
+  { level: 3, label: "Round 1" },
+  { level: 4, label: "Round 2" },
+  { level: 5, label: "Final / HR" },
+  { level: 6, label: "Offer" }
+];
+
+function weekStart(d = new Date()) {
+  const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const dow = (x.getDay() + 6) % 7; // Monday = 0
+  x.setDate(x.getDate() - dow);
+  return x;
+}
+
+function ymd(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function countAppliedBetween(from, to) {
+  const a = ymd(from);
+  const b = ymd(to);
+  return state.applications.filter((x) => !isSavedStatus(x.status) && isValidDateStr(x.dateApplied) && x.dateApplied >= a && x.dateApplied <= b).length;
+}
+
+function renderInsights() {
+  const apps = state.applications;
+
+  // Funnel
+  const levels = apps.map(reachedLevel);
+  const counts = FUNNEL_STEPS.map((s) => levels.filter((l) => l >= s.level).length);
+  const base = counts[0] || 0;
+  $("funnelBox").innerHTML = base
+    ? FUNNEL_STEPS.map((s, i) => {
+        const pctOfApplied = base ? (counts[i] / base) * 100 : 0;
+        const conv = i === 0 ? null : counts[i - 1] ? (counts[i] / counts[i - 1]) * 100 : 0;
+        return `
+          <button type="button" class="funnel-row" data-drill-type="level" data-drill-val="${s.level}">
+            <span class="funnel-label">${escapeHtml(s.label)}</span>
+            <span class="funnel-track"><span class="funnel-bar" style="width:${Math.max(pctOfApplied, counts[i] ? 2 : 0).toFixed(1)}%"></span></span>
+            <span class="funnel-num">${counts[i]}</span>
+            <span class="funnel-pct">${pctOfApplied.toFixed(0)}%</span>
+            <span class="funnel-conv">${conv === null ? "" : `${icon("arrowRight", 11)} ${conv.toFixed(0)}%`}</span>
+          </button>`;
+      }).join("") +
+      `<p class="panel-foot">Bar = share of all applied. Arrow = conversion from the previous step. Uses stage history, so rejected applications still count for the rounds they reached.</p>`
+    : `<p class="muted-note">Add applications to see your funnel.</p>`;
+
+  // Weekly goal
+  const goal = state.settings.weeklyGoal;
+  const ws = weekStart();
+  const we = new Date(ws);
+  we.setDate(ws.getDate() + 6);
+  const thisWeek = countAppliedBetween(ws, we);
+  const pct = Math.min(1, thisWeek / goal);
+  const r = 42;
+  const c = 2 * Math.PI * r;
+  const history = [3, 2, 1].map((k) => {
+    const s = new Date(ws);
+    s.setDate(ws.getDate() - 7 * k);
+    const e = new Date(s);
+    e.setDate(s.getDate() + 6);
+    return { label: s.toLocaleDateString("en-IN", { day: "2-digit", month: "short" }), n: countAppliedBetween(s, e) };
+  });
+  history.push({ label: "This week", n: thisWeek });
+  const maxN = Math.max(goal, ...history.map((h) => h.n), 1);
+  const left = Math.max(0, goal - thisWeek);
+  $("goalBox").innerHTML = `
+    <div class="goal-wrap">
+      <svg class="goal-ring ${pct >= 1 ? "done" : ""}" viewBox="0 0 100 100" width="120" height="120" role="img" aria-label="${thisWeek} of ${goal} applications this week">
+        <circle cx="50" cy="50" r="${r}" class="ring-bg"/>
+        <circle cx="50" cy="50" r="${r}" class="ring-fg" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${(c * (1 - pct)).toFixed(2)}" transform="rotate(-90 50 50)"/>
+        <text x="50" y="48" class="ring-num">${thisWeek}</text>
+        <text x="50" y="64" class="ring-sub">of ${goal}</text>
+      </svg>
+      <div class="goal-text">
+        <div class="goal-title">${pct >= 1 ? "Goal reached" : `${left} more to go`}</div>
+        <div class="goal-sub">Week of ${escapeHtml(ws.toLocaleDateString("en-IN", { day: "2-digit", month: "short" }))} (Mon to Sun)</div>
+        <button type="button" class="link-btn" data-goto-profile>Change goal</button>
+      </div>
+    </div>
+    <div class="goal-hist">
+      ${history
+        .map(
+          (h) => `<div class="goal-col ${h.n >= goal ? "hit" : ""}" title="${escapeHtml(h.label)}: ${h.n}">
+            <span class="goal-bar" style="height:${Math.max(3, Math.round((h.n / maxN) * 76))}px"></span>
+            <span class="goal-n">${h.n}</span>
+            <span class="goal-lbl">${escapeHtml(h.label)}</span>
+          </div>`
+        )
+        .join("")}
+    </div>`;
+
+  // Response rate by source
+  const srcMap = new Map();
+  for (const a of apps) {
+    if (isSavedStatus(a.status)) continue;
+    const s = a.source || "Other";
+    if (!srcMap.has(s)) srcMap.set(s, { s, applied: 0, resp: 0, r1: 0 });
+    const e = srcMap.get(s);
+    e.applied += 1;
+    if (gotResponse(a)) e.resp += 1;
+    if (reachedLevel(a) >= 3) e.r1 += 1;
+  }
+  const srcRows = [...srcMap.values()].map((e) => ({ ...e, rate: e.applied ? (e.resp / e.applied) * 100 : 0 })).sort((a, b) => b.rate - a.rate || b.applied - a.applied);
+  const best = srcRows.find((r) => r.applied >= 2);
+  $("sourceStatsBody").innerHTML = srcRows.length
+    ? srcRows
+        .map(
+          (r) => `<tr class="stat-row-clickable" data-drill-type="source" data-drill-val="${escapeHtml(r.s)}" tabindex="0">
+            <td>${escapeHtml(r.s)}${best && best.s === r.s ? ' <span class="badge tone-ok">Best</span>' : ""}</td>
+            <td class="num">${r.applied}</td><td class="num">${r.resp}</td><td class="num">${r.r1}</td>
+            <td class="num"><span class="rate-pill"><span style="width:${r.rate.toFixed(0)}%"></span></span>${r.rate.toFixed(0)}%</td></tr>`
+        )
+        .join("")
+    : `<tr><td colspan="5" class="muted">No applied applications yet.</td></tr>`;
+
+  // Offer comparison
+  const offers = apps.filter((a) => statusKey(a.status).includes("offer") || (a.offeredCtc != null && !isClosedStatus(a.status)) || (a.offeredCtc != null && statusKey(a.status).includes("offer")));
+  const cur = state.profile.currentCtc;
+  const target = state.profile.expectedCtc;
+  if (offers.length < 2) {
+    $("offerBox").innerHTML = `<div class="offer-empty">${icon("scale", 22)}<p>${offers.length ? `1 offer so far (${escapeHtml(offers[0].company)}).` : "No offers yet."} The side-by-side comparison appears when 2 or more applications reach Offer or have an offered CTC.</p></div>`;
+  } else {
+    const maxCtc = Math.max(...offers.map((o) => o.offeredCtc ?? -1));
+    const offerDate = (a) => [...a.history].reverse().find((h) => statusKey(h.stage).includes("offer") && h.date)?.date || "";
+    $("offerBox").innerHTML = `
+      <div class="offer-grid">
+        ${offers
+          .map((o) => {
+            const hike = cur && o.offeredCtc != null ? ((o.offeredCtc - cur) / cur) * 100 : null;
+            const vsT = target != null && o.offeredCtc != null ? o.offeredCtc - target : null;
+            const od = offerDate(o);
+            const took = od && isValidDateStr(o.dateApplied) ? Math.max(0, dayDiff(od) - dayDiff(o.dateApplied)) : null;
+            return `
+              <article class="offer-card ${o.offeredCtc != null && o.offeredCtc === maxCtc ? "is-best" : ""}">
+                <div class="offer-head">
+                  <div><div class="offer-co">${escapeHtml(o.company)}</div><div class="offer-role">${escapeHtml(o.role)}</div></div>
+                  ${o.offeredCtc != null && o.offeredCtc === maxCtc ? '<span class="badge tone-ok">Highest</span>' : ""}
+                </div>
+                <div class="offer-ctc mono">${fmtLpa(o.offeredCtc)}</div>
+                ${field("Hike vs current", hike === null ? '<span class="muted">-</span>' : `<span class="mono ${hike >= 0 ? "text-ok" : "text-err"}">${hike >= 0 ? "+" : ""}${hike.toFixed(1)}%</span>`)}
+                ${field("vs target", vsT === null ? '<span class="muted">-</span>' : `<span class="mono ${vsT >= 0 ? "text-ok" : "text-err"}">${vsT >= 0 ? "+" : ""}${vsT.toFixed(1)} LPA</span>`)}
+                ${field("Location", `${escapeHtml(o.location || "-")} · ${escapeHtml(o.workMode || "-")}`)}
+                ${field("Stage", `<span class="badge tone-${statusTone(o.status)}">${escapeHtml(o.status)}</span>`)}
+                ${field("Time to offer", took === null ? '<span class="muted">-</span>' : `${took} days`)}
+                <button type="button" class="btn btn-secondary btn-xs" data-focus-id="${escapeHtml(o.id)}">View in tracker</button>
+              </article>`;
+          })
+          .join("")}
+      </div>`;
+  }
+}
+
 function renderStats() {
+  renderInsights();
   const apps = state.applications;
   const totalApplied = apps.filter((a) => !isSavedStatus(a.status)).length;
   const activeCount = apps.filter((a) => isActiveStatus(a.status)).length;
@@ -1353,13 +2147,20 @@ function createJobCard(app) {
 function openDrilldown(type, value) {
   const v = String(value);
   let matched = [];
+  let title = v;
   if (type === "status") matched = state.applications.filter((a) => a.status === v);
   else if (type === "location") matched = state.applications.filter((a) => (a.location || "Unspecified") === v);
   else if (type === "company") matched = state.applications.filter((a) => (a.company || "Unknown") === v);
   else if (type === "tag") matched = state.applications.filter((a) => a.tags.some((t) => t.toLowerCase() === v.toLowerCase()));
+  else if (type === "source") matched = state.applications.filter((a) => !isSavedStatus(a.status) && (a.source || "Other") === v);
+  else if (type === "level") {
+    const step = FUNNEL_STEPS.find((s) => String(s.level) === v);
+    matched = state.applications.filter((a) => reachedLevel(a) >= Number(v));
+    title = `Reached ${step ? step.label : "stage"}`;
+  }
 
-  $("drilldownTitle").textContent = `${v} (${matched.length})`;
-  $("drilldownSubtitle").textContent = `Filtered by ${type}`;
+  $("drilldownTitle").textContent = `${title} (${matched.length})`;
+  $("drilldownSubtitle").textContent = type === "level" ? "Filtered by funnel step" : `Filtered by ${type}`;
   const container = $("drilldownCards");
   container.innerHTML = "";
   if (!matched.length) container.innerHTML = `<p class="muted-note">No applications currently match this category.</p>`;
@@ -1542,12 +2343,18 @@ function openAppModal(id = null) {
   $("fieldReferrerContact").value = app?.referrerContact || "";
   $("fieldReferralFollowUp").value = app?.referralFollowUp || "";
   $("fieldHrContact").value = app?.hrContact || "";
+  $("fieldHrEmail").value = app?.hrEmail || "";
+  $("fieldHrLinkedin").value = app?.hrLinkedin || "";
+  $("fieldHrPhone").value = app?.hrPhone || "";
+  $("fieldInterviewAt").value = app?.interviewAt || "";
+  $("fieldJd").value = app?.jdText || "";
   $("fieldFollowUp").value = app?.followUpDate || "";
   $("fieldExpectedCtc").value = app?.expectedCtc ?? "";
   $("fieldOfferedCtc").value = app?.offeredCtc ?? "";
   $("fieldJobUrl").value = app?.jobUrl || "";
   $("fieldNotes").value = app?.notes || "";
   renderTagSuggestions();
+  updateDupWarning();
 
   const withCurrent = (list, value) => (value && !list.includes(value) ? [value, ...list] : list);
   const toOpts = (list) => list.map((v) => ({ label: v, value: v }));
@@ -1595,9 +2402,34 @@ async function handleAppSubmit(e) {
   const jobUrl = rawUrl ? safeUrl(rawUrl) : "";
   if (rawUrl && !jobUrl) fail("fieldJobUrl", "Enter a valid http(s) link");
 
+  const hrEmail = $("fieldHrEmail").value.trim();
+  if (hrEmail && !isValidEmail(hrEmail)) fail("fieldHrEmail", "Enter a valid email address");
+  const rawHrLi = $("fieldHrLinkedin").value.trim();
+  const hrLinkedin = rawHrLi ? safeUrl(rawHrLi) : "";
+  if (rawHrLi && !hrLinkedin) fail("fieldHrLinkedin", "Enter a valid profile link");
+  const rawInterview = $("fieldInterviewAt").value.trim();
+  const interviewAt = normalizeInterviewAt(rawInterview);
+  if (rawInterview && !interviewAt) fail("fieldInterviewAt", "Enter a valid date and time");
+
   if (firstError) {
     $(firstError).focus();
     return;
+  }
+
+  const dup = findDuplicate(company, role, editingId);
+  if (dup && !window.confirm(`${dup.id} already tracks "${dup.role}" at ${dup.company} (${dup.status}). Save anyway?`)) return;
+
+  const existing = editingId ? state.applications.find((a) => a.id === editingId) : null;
+  const newStatus = getCustomSelectValue($("fieldStatus"));
+  const dateApplied = $("fieldDateApplied").value;
+  let history;
+  if (existing) {
+    history = existing.history.map((h) => ({ ...h }));
+    if (existing.status !== newStatus) history.push({ stage: newStatus, date: todayStr() });
+  } else {
+    const k = statusKey(newStatus);
+    history = k === "saved" ? [{ stage: newStatus, date: todayStr() }] : [{ stage: "Applied", date: isValidDateStr(dateApplied) ? dateApplied : todayStr() }];
+    if (k !== "saved" && k !== "applied") history.push({ stage: newStatus, date: todayStr() });
   }
 
   let id = $("fieldId").value.trim();
@@ -1615,15 +2447,21 @@ async function handleAppSubmit(e) {
     referralStatus: getCustomSelectValue($("fieldReferralStatus")),
     referrerContact: $("fieldReferrerContact").value,
     referralFollowUp: $("fieldReferralFollowUp").value,
-    dateApplied: $("fieldDateApplied").value,
-    status: getCustomSelectValue($("fieldStatus")),
+    dateApplied,
+    status: newStatus,
     priority: getCustomSelectValue($("fieldPriority")),
     expectedCtc,
     offeredCtc,
     hrContact: $("fieldHrContact").value,
+    hrEmail,
+    hrLinkedin,
+    hrPhone: $("fieldHrPhone").value,
     followUpDate: $("fieldFollowUp").value,
+    interviewAt,
     jobUrl,
-    notes: $("fieldNotes").value
+    jdText: $("fieldJd").value,
+    notes: $("fieldNotes").value,
+    history
   });
 
   if (editingId) {
@@ -1642,16 +2480,9 @@ async function handleAppSubmit(e) {
 
 async function handleDeleteApp() {
   if (!editingId) return;
-  const app = state.applications.find((a) => a.id === editingId);
-  if (!app) return;
-  if (!window.confirm(`Delete ${app.id} (${app.company} · ${app.role})? This cannot be undone.`)) return;
-  state.applications = state.applications.filter((a) => a.id !== app.id);
-  expandedIds.delete(app.id);
-  expandedNotes.delete(app.id);
+  const id = editingId;
   closeModal("appModal");
-  renderAll();
-  showToast(`Deleted ${app.id}`, "ok");
-  await saveState(true);
+  await deleteApplications([id]);
 }
 
 /* ==========================================================================
@@ -1735,7 +2566,10 @@ function switchView(view) {
   document.querySelectorAll("[data-view]").forEach((btn) => btn.classList.toggle("active", btn.dataset.view === view));
   closeSelect(false);
   if (view === "stats") renderStats();
-  if (view === "profile") renderProfile();
+  if (view === "profile") {
+    renderProfile();
+    renderPrefs();
+  }
 }
 
 function renderAll() {
@@ -1744,6 +2578,8 @@ function renderAll() {
   renderTrackerProfileCard();
   renderTracker();
   renderProfile();
+  renderPrefs();
+  if (!$("linksPanel").classList.contains("hidden")) renderQuickLinks();
   if (currentView === "stats") renderStats();
 }
 
@@ -1765,13 +2601,15 @@ function exportCsvFile() {
   const headers = [
     "List ID", "Portal ID", "Company", "Role Name", "Tags", "Location", "Work Mode", "Source",
     "Referral Status", "Referrer Contact", "Referral Follow-Up", "Date Applied", "Status", "Priority",
-    "Expected CTC", "Offered CTC", "HR Contact", "Follow-Up Date", "Job URL", "Notes"
+    "Expected CTC", "Offered CTC", "HR Contact", "HR Email", "HR LinkedIn", "HR Phone", "Follow-Up Date",
+    "Interview At", "Job URL", "Stage History", "Job Description", "Notes"
   ];
   const rows = state.applications.map((a) =>
     [
       a.id, a.portalId, a.company, a.role, a.tags.join("; "), a.location, a.workMode, a.source,
       a.referralStatus, a.referrerContact, a.referralFollowUp, a.dateApplied, a.status, a.priority,
-      a.expectedCtc ?? "", a.offeredCtc ?? "", a.hrContact, a.followUpDate, a.jobUrl, a.notes
+      a.expectedCtc ?? "", a.offeredCtc ?? "", a.hrContact, a.hrEmail, a.hrLinkedin, a.hrPhone, a.followUpDate,
+      a.interviewAt, a.jobUrl, a.history.map((h) => `${h.stage}${h.date ? ` (${h.date})` : ""}`).join(" > "), a.jdText, a.notes
     ].map(csvCell).join(",")
   );
   const csv = "\uFEFF" + [headers.map(csvCell).join(","), ...rows].join("\r\n");
@@ -1802,6 +2640,8 @@ function handleImport(e) {
     if (!window.confirm(`Replace current data (${state.applications.length} applications) with ${next.applications.length} imported applications?${extra}`)) return;
     state = next;
     expandedIds.clear();
+    selectedIds.clear();
+    activePreset = null;
     profileDirty = false;
     renderAll();
     closeModal("dataModal");
@@ -1895,7 +2735,8 @@ async function handlePush() {
   }
   if (!window.confirm("Overwrite the Google Sheet with this browser's data?")) return;
   await saveState(true);
-  showToast(localStorage.getItem(PENDING_KEY) ? "Push failed; data kept locally" : "Pushed to Google Sheets", localStorage.getItem(PENDING_KEY) ? "err" : "ok");
+  const failed = Boolean(localStorage.getItem(PENDING_KEY));
+  showToast(failed ? "Push failed; data kept locally" : "Pushed to Google Sheets", failed ? "err" : "ok");
 }
 
 function handleDisconnect() {
@@ -1956,7 +2797,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Global dismissal
   document.addEventListener("click", (e) => {
     if (openSelect && !e.target.closest(".c-select-menu")) closeSelect(false);
-    if (!e.target.closest(".notif-wrap")) closeNotifPanel();
+    if (!e.target.closest(".pop-wrap")) closePopovers();
   });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
@@ -1964,13 +2805,26 @@ document.addEventListener("DOMContentLoaded", () => {
       closeSelect(true);
       return;
     }
-    if (!$("notifPanel").classList.contains("hidden")) {
-      closeNotifPanel();
-      $("notifBtn").focus();
+    if (anyPopoverOpen()) {
+      const wasLinks = !$("linksPanel").classList.contains("hidden");
+      closePopovers();
+      $(wasLinks ? "linksBtn" : "notifBtn").focus();
       return;
     }
     const open = [...document.querySelectorAll(".modal-backdrop:not(.hidden)")].pop();
-    if (open) closeModal(open.id);
+    if (open) {
+      closeModal(open.id);
+      return;
+    }
+    if (e.target === $("searchInput") && $("searchInput").value) {
+      $("searchInput").value = "";
+      renderTracker();
+      return;
+    }
+    if (selectedIds.size) {
+      selectedIds.clear();
+      renderTracker();
+    }
   });
   window.addEventListener("resize", () => openSelect && positionMenu(openSelect));
   window.addEventListener(
@@ -2012,13 +2866,14 @@ document.addEventListener("DOMContentLoaded", () => {
     const notesBtn = e.target.closest("[data-notes-toggle]");
     if (notesBtn) {
       const id = notesBtn.dataset.notesToggle;
-      expandedNotes.has(id) ? expandedNotes.delete(id) : expandedNotes.add(id);
+      if (expandedNotes.has(id)) expandedNotes.delete(id);
+      else expandedNotes.add(id);
       const detail = notesBtn.closest(".detail-row");
       const app = state.applications.find((a) => a.id === id);
       if (detail && app) detail.outerHTML = detailHtml(app);
       return;
     }
-    // Clicking empty space on a collapsed row also toggles it
+    // Clicking empty space on a row also toggles it
     const row = e.target.closest("tr.app-row");
     if (row && !e.target.closest("button, a, input, .c-select")) toggleRow(row.dataset.rowId);
   });
@@ -2136,7 +2991,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (getSyncUrl() && localStorage.getItem(PENDING_KEY)) queuePush();
   });
 
-  // Refresh "today" based UI when the date rolls over or the tab becomes visible again
+  // Refresh "today" based UI when the date rolls over and the tab becomes visible again
   let lastDay = todayStr();
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && todayStr() !== lastDay) {
@@ -2146,4 +3001,225 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   loadInitialData();
+});
+
+/* ==========================================================================
+   Wiring for productivity features (board, bulk, presets, nudges, shortcuts)
+   ========================================================================== */
+document.addEventListener("DOMContentLoaded", () => {
+  // Toast undo
+  $("toast").addEventListener("click", (e) => {
+    if (!e.target.closest("[data-toast-action]") || !showToast._action) return;
+    const fn = showToast._action;
+    showToast._action = null;
+    $("toast").classList.add("hidden");
+    fn();
+  });
+
+  // Quick links popover
+  $("linksBtn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    togglePopover("linksBtn", "linksPanel", renderQuickLinks);
+  });
+
+  // Notification actions (nudges + calendar)
+  $("notifPanel").addEventListener("click", async (e) => {
+    const ics = e.target.closest("[data-ics-id]");
+    if (ics) {
+      downloadIcs(ics.dataset.icsId);
+      return;
+    }
+    const ghostBtn = e.target.closest("[data-nudge-ghost]");
+    const followBtn = e.target.closest("[data-nudge-follow]");
+    if (!ghostBtn && !followBtn) return;
+    const app = state.applications.find((a) => a.id === (ghostBtn || followBtn).dataset[ghostBtn ? "nudgeGhost" : "nudgeFollow"]);
+    if (!app) return;
+    if (ghostBtn) {
+      const stage = state.stages.find((s) => statusKey(s) === "ghosted") || "Ghosted";
+      if (!state.stages.includes(stage)) state.stages.push(stage);
+      setAppStage(app, stage);
+      showToast(`${app.id} marked as ${stage}`, "ok");
+    } else {
+      const d = new Date();
+      d.setDate(d.getDate() + 7);
+      app.followUpDate = ymd(d);
+      const mailto = followUpMailto(app);
+      if (mailto) window.location.href = mailto;
+      else copyText(followUpEmail(app).body);
+      showToast(mailto ? `Email drafted. Next check set for ${fmtDate(app.followUpDate)}` : `Follow-up text copied. Next check set for ${fmtDate(app.followUpDate)}`, "ok");
+    }
+    renderAll();
+    await saveState(true);
+  });
+
+  // Calendar buttons anywhere else (detail panel)
+  document.addEventListener("click", (e) => {
+    const ics = e.target.closest("[data-ics-id]");
+    if (ics && !ics.closest("#notifPanel")) downloadIcs(ics.dataset.icsId);
+  });
+
+  // Table / board mode
+  $("modeTableBtn").addEventListener("click", () => setTrackerMode("table"));
+  $("modeBoardBtn").addEventListener("click", () => setTrackerMode("board"));
+
+  // Bulk selection
+  $("tableBody").addEventListener("change", (e) => {
+    const box = e.target.closest("[data-select-id]");
+    if (!box) return;
+    const id = box.dataset.selectId;
+    if (box.checked) selectedIds.add(id);
+    else selectedIds.delete(id);
+    box.closest("tr")?.classList.toggle("is-selected", box.checked);
+    updateSelectAll(getFilteredApplications());
+    renderBulkBar();
+  });
+  $("selectAllBox").addEventListener("change", (e) => {
+    const list = getFilteredApplications();
+    list.forEach((a) => (e.target.checked ? selectedIds.add(a.id) : selectedIds.delete(a.id)));
+    renderTracker();
+  });
+  $("bulkTagForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const tags = normalizeTags($("bulkTagInput").value);
+    if (!tags.length) return;
+    for (const id of selectedIds) {
+      const app = state.applications.find((a) => a.id === id);
+      if (app) app.tags = normalizeTags([...app.tags, ...tags]);
+    }
+    $("bulkTagInput").value = "";
+    showToast(`Tagged ${selectedIds.size} application${selectedIds.size === 1 ? "" : "s"}`, "ok");
+    renderAll();
+    await saveState(true);
+  });
+  $("bulkDeleteBtn").addEventListener("click", () => deleteApplications([...selectedIds]));
+  $("bulkClearBtn").addEventListener("click", () => {
+    selectedIds.clear();
+    renderTracker();
+  });
+
+  // Presets
+  $("presetRow").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-preset-builtin]");
+    const c = e.target.closest("[data-preset-custom]");
+    const d = e.target.closest("[data-preset-del]");
+    const s = e.target.closest("[data-preset-save]");
+    if (b) {
+      activePreset = activePreset === b.dataset.presetBuiltin ? null : b.dataset.presetBuiltin;
+      renderTracker();
+    } else if (c) {
+      const p = state.settings.presets.find((x) => x.id === c.dataset.presetCustom);
+      if (!p) return;
+      const wasOn = !activePreset && presetMatches(p);
+      activePreset = null;
+      dueOnlyFilter = false;
+      $("searchInput").value = wasOn ? "" : p.f.q;
+      setCustomSelectValue($("filterStatus"), wasOn ? "" : p.f.status);
+      setCustomSelectValue($("filterLocation"), wasOn ? "" : p.f.location);
+      setCustomSelectValue($("filterWorkMode"), wasOn ? "" : p.f.workMode);
+      setCustomSelectValue($("filterReferral"), wasOn ? "" : p.f.referral);
+      renderTracker();
+    } else if (d) {
+      const p = state.settings.presets.find((x) => x.id === d.dataset.presetDel);
+      if (!p || !window.confirm(`Delete saved view "${p.name}"?`)) return;
+      state.settings.presets = state.settings.presets.filter((x) => x.id !== p.id);
+      renderTracker();
+      await saveState(true);
+    } else if (s) {
+      const name = (window.prompt("Name this view (e.g. Remote backend roles):") || "").trim();
+      if (!name) return;
+      state.settings.presets.push({ id: `p${Date.now()}`, name: name.slice(0, 40), f: currentFilterValues() });
+      state.settings = normalizeSettings(state.settings);
+      renderTracker();
+      showToast(`Saved view "${name.slice(0, 40)}"`, "ok");
+      await saveState(true);
+    }
+  });
+
+  // Kanban drag and drop
+  const boardEl = $("boardWrap");
+  let dragId = null;
+  boardEl.addEventListener("dragstart", (e) => {
+    const card = e.target.closest?.(".board-card");
+    if (!card) return;
+    dragId = card.dataset.cardId;
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", dragId);
+    card.classList.add("dragging");
+    closeSelect(false);
+  });
+  boardEl.addEventListener("dragend", (e) => {
+    e.target.closest?.(".board-card")?.classList.remove("dragging");
+    boardEl.querySelectorAll(".drop-hover").forEach((el) => el.classList.remove("drop-hover"));
+    dragId = null;
+  });
+  boardEl.addEventListener("dragover", (e) => {
+    const list = e.target.closest(".board-list");
+    if (!list || !dragId) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    boardEl.querySelectorAll(".drop-hover").forEach((el) => el !== list && el.classList.remove("drop-hover"));
+    list.classList.add("drop-hover");
+  });
+  boardEl.addEventListener("dragleave", (e) => {
+    const list = e.target.closest(".board-list");
+    if (list && !list.contains(e.relatedTarget)) list.classList.remove("drop-hover");
+  });
+  boardEl.addEventListener("drop", async (e) => {
+    const list = e.target.closest(".board-list");
+    if (!list) return;
+    e.preventDefault();
+    const id = e.dataTransfer.getData("text/plain") || dragId;
+    const app = state.applications.find((a) => a.id === id);
+    const stage = list.dataset.dropStage;
+    if (!app || !setAppStage(app, stage)) {
+      renderTracker();
+      return;
+    }
+    showToast(`${app.id} moved to ${stage}`, "ok");
+    renderAll();
+    await saveState(true);
+  });
+  boardEl.addEventListener("click", (e) => {
+    const card = e.target.closest(".board-card");
+    if (card && !e.target.closest("button, a, .c-select")) focusApplication(card.dataset.cardId);
+  });
+  boardEl.addEventListener("keydown", (e) => {
+    const card = e.target.closest?.(".board-card");
+    if (card && e.target === card && e.key === "Enter") focusApplication(card.dataset.cardId);
+  });
+
+  // Duplicate warning
+  ["fieldCompany", "fieldRole"].forEach((id) => $(id).addEventListener("input", updateDupWarning));
+
+  // Preferences
+  $("prefsForm").addEventListener("submit", handlePrefsSubmit);
+  $("prefsForm").addEventListener("input", () => ($("prefsSavedNote").textContent = ""));
+
+  // Keyboard shortcuts
+  $("shortcutsBtn").addEventListener("click", () => openModal("shortcutsModal"));
+  document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    if (e.target.closest?.("input, textarea, select, [contenteditable='true']")) return;
+    if (document.querySelector(".modal-backdrop:not(.hidden)") || openSelect) return;
+    const k = e.key;
+    if (k === "/") {
+      e.preventDefault();
+      closePopovers();
+      switchView("tracker");
+      $("searchInput").focus();
+      $("searchInput").select();
+    } else if (k === "n" || k === "N") {
+      e.preventDefault();
+      openAppModal();
+    } else if (k === "b" || k === "B") {
+      e.preventDefault();
+      switchView("tracker");
+      setTrackerMode(trackerMode === "board" ? "table" : "board");
+    } else if (k === "?") {
+      e.preventDefault();
+      openModal("shortcutsModal");
+    } else if (k === "1" || k === "2" || k === "3") {
+      switchView(["tracker", "stats", "profile"][Number(k) - 1]);
+    }
+  });
 });

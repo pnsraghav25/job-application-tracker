@@ -52,12 +52,34 @@
           Add Application
         </button>
 
-        <div class="notif-wrap">
+        <button type="button" class="icon-btn desktop-only" id="shortcutsBtn" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
+          <svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>
+        </button>
+
+        <div class="pop-wrap links-wrap">
+          <button type="button" class="icon-btn" id="linksBtn" aria-label="Quick links" title="Quick-copy profile links" aria-haspopup="true" aria-expanded="false" aria-controls="linksPanel">
+            <svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          </button>
+          <div class="pop-panel links-panel hidden" id="linksPanel" role="dialog" aria-label="Quick links">
+            <div class="notif-head">
+              <div>
+                <div class="notif-title">Quick links</div>
+                <div class="notif-date">Copy while filling application forms</div>
+              </div>
+            </div>
+            <div class="notif-body" id="linksBody"></div>
+            <div class="notif-foot" id="linksFoot">
+              <button type="button" class="btn btn-secondary btn-xs" id="linksCopyAllBtn" data-copy="">Copy all</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="pop-wrap notif-wrap">
           <button type="button" class="icon-btn" id="notifBtn" aria-label="Notifications" aria-haspopup="true" aria-expanded="false" aria-controls="notifPanel">
             <svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
             <span class="notif-dot hidden" id="notifDot"></span>
           </button>
-          <div class="notif-panel hidden" id="notifPanel" role="dialog" aria-label="Today's notifications">
+          <div class="pop-panel notif-panel hidden" id="notifPanel" role="dialog" aria-label="Today's notifications">
             <div class="notif-head">
               <div>
                 <div class="notif-title">Notifications</div>
@@ -102,17 +124,35 @@
         </div>
       </div>
 
+      <div class="preset-row" id="presetRow"></div>
+
       <div class="results-meta">
         <span id="resultsCount">0 applications</span>
         <div class="results-actions">
+          <div class="seg" role="group" aria-label="Layout">
+            <button type="button" class="seg-btn" id="modeTableBtn" aria-pressed="true" title="Table view"><svg class="i" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg><span>Table</span></button>
+            <button type="button" class="seg-btn" id="modeBoardBtn" aria-pressed="false" title="Board view (B)"><svg class="i" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="5" height="18" rx="1.5"/><rect x="10" y="3" width="5" height="12" rx="1.5"/><rect x="17" y="3" width="4" height="8" rx="1.5"/></svg><span>Board</span></button>
+          </div>
           <button type="button" class="link-btn hidden" id="clearFiltersBtn">Reset filters</button>
           <button type="button" class="link-btn" id="expandAllBtn">Expand all</button>
         </div>
       </div>
 
+      <div id="bulkBar" class="bulk-bar hidden" role="region" aria-label="Bulk actions">
+        <span class="bulk-count" id="bulkCount">0 selected</span>
+        <div class="c-select c-select-sm bulk-stage" id="bulkStage"></div>
+        <form class="bulk-tag" id="bulkTagForm">
+          <input type="text" id="bulkTagInput" class="input input-sm" placeholder="Add tag(s), comma-separated" aria-label="Tags to add" />
+          <button type="submit" class="btn btn-secondary btn-sm">Add tag</button>
+        </form>
+        <button type="button" class="btn btn-danger btn-sm" id="bulkDeleteBtn">Delete</button>
+        <button type="button" class="link-btn" id="bulkClearBtn">Clear selection</button>
+      </div>
+
       <div id="tableWrap" class="table-wrap">
         <table class="data-table">
           <colgroup>
+            <col class="w-check" />
             <col class="w-id" />
             <col class="w-main" />
             <col class="w-stage" />
@@ -123,6 +163,7 @@
           </colgroup>
           <thead>
             <tr>
+              <th class="col-check"><input type="checkbox" id="selectAllBox" aria-label="Select all visible applications" /></th>
               <th>ID</th>
               <th>Role &amp; Company</th>
               <th>Stage</th>
@@ -136,6 +177,8 @@
         </table>
       </div>
 
+      <div id="boardWrap" class="board-wrap hidden" aria-label="Kanban board"></div>
+
       <div id="emptyState" class="empty-state hidden">
         <p class="empty-title">No matching applications</p>
         <p class="empty-sub">Adjust your filters or add a new application.</p>
@@ -147,7 +190,52 @@
       <div class="kpi-grid" id="kpiGrid"></div>
 
       <div class="bento-grid">
-        <article class="stat-panel ">
+        <article class="stat-panel bento-wide">
+          <div class="panel-header">
+            <div>
+              <h2>Pipeline Funnel</h2>
+              <p class="panel-ref">Stage-to-stage conversion · select a step to see its applications</p>
+            </div>
+          </div>
+          <div class="funnel" id="funnelBox"></div>
+        </article>
+
+        <article class="stat-panel bento-narrow">
+          <div class="panel-header">
+            <div>
+              <h2>Weekly Goal</h2>
+              <p class="panel-ref">Applications sent this week (by <code>Date Applied</code>)</p>
+            </div>
+          </div>
+          <div id="goalBox"></div>
+        </article>
+
+        <article class="stat-panel bento-wide">
+          <div class="panel-header">
+            <div>
+              <h2>Offer Comparison</h2>
+              <p class="panel-ref">Offered CTC vs your current and target CTC from Profile</p>
+            </div>
+          </div>
+          <div id="offerBox"></div>
+        </article>
+
+        <article class="stat-panel bento-narrow">
+          <div class="panel-header">
+            <div>
+              <h2>Response Rate by Source</h2>
+              <p class="panel-ref">Response = moved past Applied or got a rejection</p>
+            </div>
+          </div>
+          <div class="stat-table-wrap">
+            <table class="stat-table">
+              <thead><tr><th>Source</th><th class="num">Applied</th><th class="num">Resp.</th><th class="num">R1+</th><th class="num">Rate</th></tr></thead>
+              <tbody id="sourceStatsBody"></tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="stat-panel bento-wide">
           <div class="panel-header">
             <div>
               <h2>Interview Stages &amp; Rounds</h2>
@@ -304,6 +392,35 @@
           </div>
         </form>
       </div>
+
+      <div class="profile-panel prefs-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Tracker Preferences</h2>
+            <p class="panel-ref">Used by the weekly goal ring and the "Needs a nudge" notifications</p>
+          </div>
+        </div>
+        <form id="prefsForm" class="profile-form" novalidate>
+          <div class="form-grid">
+            <div class="field">
+              <label for="prefWeeklyGoal">Weekly application goal</label>
+              <input type="number" id="prefWeeklyGoal" class="input" min="1" max="200" step="1" />
+              <span class="field-error" data-error-for="prefWeeklyGoal"></span>
+            </div>
+            <div class="field">
+              <label for="prefGhostDays">Nudge after (days without response)</label>
+              <input type="number" id="prefGhostDays" class="input" min="3" max="90" step="1" />
+              <span class="field-error" data-error-for="prefGhostDays"></span>
+            </div>
+          </div>
+          <div class="form-footer">
+            <span class="muted-note" id="prefsSavedNote"></span>
+            <div class="modal-footer-right">
+              <button type="submit" class="btn btn-primary">Save preferences</button>
+            </div>
+          </div>
+        </form>
+      </div>
     </section>
   </main>
 
@@ -359,6 +476,7 @@
             <input type="text" id="fieldRole" class="input" required placeholder="e.g. Backend Engineer" />
             <span class="field-error" data-error-for="fieldRole"></span>
           </div>
+          <div class="dup-warning full hidden" id="dupWarning" role="status"></div>
           <div class="field full">
             <label for="fieldTags">Tags / Tech Stack (comma-separated)</label>
             <input type="text" id="fieldTags" class="input" placeholder="Python, React, AWS, Docker" />
@@ -400,9 +518,29 @@
             <label for="fieldReferralFollowUp">Referral Follow-Up Date</label>
             <input type="date" id="fieldReferralFollowUp" class="input" />
           </div>
+          <div class="form-section-title full">Recruiter &amp; schedule</div>
           <div class="field">
-            <label for="fieldHrContact">HR Contact</label>
-            <input type="text" id="fieldHrContact" class="input" placeholder="Recruiter name / email" />
+            <label for="fieldHrContact">Recruiter / HR Name</label>
+            <input type="text" id="fieldHrContact" class="input" placeholder="e.g. Priya Sharma" />
+          </div>
+          <div class="field">
+            <label for="fieldHrEmail">Recruiter Email</label>
+            <input type="email" id="fieldHrEmail" class="input" placeholder="recruiter@company.com" />
+            <span class="field-error" data-error-for="fieldHrEmail"></span>
+          </div>
+          <div class="field">
+            <label for="fieldHrLinkedin">Recruiter LinkedIn</label>
+            <input type="url" id="fieldHrLinkedin" class="input" placeholder="https://www.linkedin.com/in/..." />
+            <span class="field-error" data-error-for="fieldHrLinkedin"></span>
+          </div>
+          <div class="field">
+            <label for="fieldHrPhone">Recruiter Phone</label>
+            <input type="tel" id="fieldHrPhone" class="input" placeholder="+91 98xxxxxx10" />
+          </div>
+          <div class="field">
+            <label for="fieldInterviewAt">Interview Date &amp; Time</label>
+            <input type="datetime-local" id="fieldInterviewAt" class="input" />
+            <span class="field-error" data-error-for="fieldInterviewAt"></span>
           </div>
           <div class="field">
             <label for="fieldFollowUp">HR Follow-Up Date</label>
@@ -422,6 +560,10 @@
             <label for="fieldJobUrl">Job URL</label>
             <input type="url" id="fieldJobUrl" class="input" placeholder="https://..." />
             <span class="field-error" data-error-for="fieldJobUrl"></span>
+          </div>
+          <div class="field full">
+            <label for="fieldJd">Job Description Snapshot</label>
+            <textarea id="fieldJd" class="textarea" rows="4" placeholder="Paste the JD here. Postings often disappear before the interview."></textarea>
           </div>
           <div class="field full">
             <label for="fieldNotes">Notes</label>
@@ -506,6 +648,26 @@
           <p class="muted-note">Replaces all local data with the bundled <code>data.json</code>. If sync is connected, the Sheet is overwritten too.</p>
           <button type="button" class="btn btn-danger" id="resetSampleBtn">Reload from data.json</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- KEYBOARD SHORTCUTS MODAL -->
+  <div class="modal-backdrop hidden" id="shortcutsModal">
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="shortcutsTitle">
+      <div class="modal-header">
+        <h2 id="shortcutsTitle">Keyboard Shortcuts</h2>
+        <button type="button" class="icon-btn" data-close-modal="shortcutsModal" aria-label="Close"><svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <dl class="shortcut-list">
+          <div><dt><kbd>/</kbd></dt><dd>Focus search</dd></div>
+          <div><dt><kbd>N</kbd></dt><dd>Add a new application</dd></div>
+          <div><dt><kbd>B</kbd></dt><dd>Switch between table and board</dd></div>
+          <div><dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Tracker, Stats, Profile</dd></div>
+          <div><dt><kbd>Esc</kbd></dt><dd>Close menus and dialogs, clear search or selection</dd></div>
+          <div><dt><kbd>?</kbd></dt><dd>Show this list</dd></div>
+        </dl>
       </div>
     </div>
   </div>
