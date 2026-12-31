@@ -11,7 +11,7 @@ const THEME_KEY = "job_tracker_theme";
 const MODE_KEY = "job_tracker_mode";
 
 // Optional: paste your deployed Apps Script Web App URL (ending in /exec) so every device auto-connects.
-const DEFAULT_SYNC_URL = "https://script.google.com/macros/s/AKfycbzshGygnk0kjK8GPw2bZ9suKO5Nar6Eimu9Ggrp5PkPzRzdbZgGMM8krKgCaWIPKmX2pQ/exec";
+const DEFAULT_SYNC_URL = "https://script.google.com/macros/s/AKfycbxNlmR4_WFcIEGLMLflQmpQqXAhfEqhNy3XJZSPvKfMF01XZqbOnFYOQIIgnYIVcdbU/exec";
 
 const DEFAULT_STAGES = [
   "Saved",
