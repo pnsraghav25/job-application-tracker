@@ -7,13 +7,45 @@
  *    Enter the same token in the app's Sync dialog. If TOKEN is not set, requests are not checked.
  * 3. Deploy -> New deployment -> Web app. Execute as: Me | Who has access: Anyone.
  * 4. Copy the URL ending in /exec into the app. Redeploy a NEW VERSION after editing this file.
+ * 5. Agent tabs: run setupAgentSheets() once from the editor to create Agent_Jobs, Agent_Inbox and
+ *    Agent_Runs with the right headers. Optionally run installAgentRunsPruneTrigger() once to delete
+ *    Agent_Runs rows older than 60 days every night.
+ *
+ * Ownership: the tracker app writes Applications, Profile, Lists, Settings. The agent appends to the
+ * Agent_* tabs only. The app writes back to Agent_* only through markAgentRow (review fields).
  */
 
 const SHEETS = {
   APPS: "Applications",
   PROFILE: "Profile",
   LISTS: "Lists",
-  SETTINGS: "Settings"
+  SETTINGS: "Settings",
+  AGENT_JOBS: "Agent_Jobs",
+  AGENT_INBOX: "Agent_Inbox",
+  AGENT_RUNS: "Agent_Runs"
+};
+
+const AGENT_JOB_HEADERS = [
+  "Job Key", "Discovered At", "Platform", "External Job ID", "Company", "Role", "Location", "Work Mode",
+  "Employment Type", "Experience Required", "Tech Stack", "Listed CTC", "Expected CTC Min", "Expected CTC Max",
+  "CTC Unit", "CTC Basis", "CTC Sources", "CTC Confidence", "CTC Notes", "Posted Date", "Apply Deadline",
+  "Job URL", "JD Summary", "JD Text", "HR Name", "HR Email", "HR LinkedIn", "HR Phone", "Match Score",
+  "Match Reasons", "Review Status", "Tracker ID", "Reviewed At"
+];
+const AGENT_INBOX_HEADERS = [
+  "Event Key", "Received At", "Source", "Channel", "Sender Name", "Sender Email", "Sender Profile", "Company",
+  "Role", "Subject", "Message Summary", "Category", "Suggested Stage", "Action Required", "Action Date",
+  "Matched Tracker ID", "Matched Job Key", "Match Confidence", "Message Link", "Review Status", "Reviewed At"
+];
+const AGENT_RUN_HEADERS = [
+  "Run ID", "Started At", "Ended At", "Task", "Status", "Sources Checked", "Items Found", "New Rows Added",
+  "Duplicates Skipped", "Errors", "Summary"
+];
+const AGENT_RUN_RETENTION_DAYS = 60;
+/** Only these columns may be written by the app (keyed update). Everything else belongs to the agent. */
+const AGENT_WRITABLE = {
+  Agent_Jobs: { key: "Job Key", fields: ["Review Status", "Tracker ID", "Reviewed At"] },
+  Agent_Inbox: { key: "Event Key", fields: ["Review Status", "Reviewed At", "Matched Tracker ID"] }
 };
 
 const APP_HEADERS = [
@@ -47,6 +79,15 @@ function doGet(e) {
       return jsonResponse({ status: "error", message: "Unauthorized: token missing or wrong" });
     }
     const ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (e && e.parameter && e.parameter.action === "agent") {
+      return jsonResponse({
+        status: "success",
+        agentApi: 1,
+        jobs: readAgentSheet(ss.getSheetByName(SHEETS.AGENT_JOBS)),
+        inbox: readAgentSheet(ss.getSheetByName(SHEETS.AGENT_INBOX)),
+        runs: filterRecentRuns(readAgentSheet(ss.getSheetByName(SHEETS.AGENT_RUNS)))
+      });
+    }
     return jsonResponse({
       status: "success",
       stages: readStages(ss.getSheetByName(SHEETS.LISTS)),
@@ -74,6 +115,11 @@ function doPost(e) {
     }
 
     const ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (payload.action === "markAgentRow") {
+      const result = markAgentRow(ss, payload.sheet, payload.key, payload.fields);
+      SpreadsheetApp.flush();
+      return jsonResponse(result);
+    }
     if (Array.isArray(payload.stages)) {
       writeStages(getOrCreateSheet(ss, SHEETS.LISTS, ["Stages"]), payload.stages);
     }
@@ -295,4 +341,126 @@ function writeSettings(sheet, s) {
   sheet.getRange("A2:B20").clearContent();
   sheet.getRange(2, 2, rows.length, 1).setNumberFormat("@");
   sheet.getRange(2, 1, rows.length, 2).setValues(rows);
+}
+
+/* ==========================================================================
+   Agent tabs (Agent_Jobs, Agent_Inbox, Agent_Runs)
+   ========================================================================== */
+
+/** Run once from the Apps Script editor. Creates missing tabs and missing header columns. */
+function setupAgentSheets() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  [[SHEETS.AGENT_JOBS, AGENT_JOB_HEADERS], [SHEETS.AGENT_INBOX, AGENT_INBOX_HEADERS], [SHEETS.AGENT_RUNS, AGENT_RUN_HEADERS]]
+    .forEach(function (pair) {
+      const sheet = getOrCreateSheet(ss, pair[0], pair[1]);
+      ensureHeaders(sheet, pair[1]);
+    });
+}
+
+/** Appends any expected header that is missing, without moving existing columns. */
+function ensureHeaders(sheet, headers) {
+  const lastCol = Math.max(1, sheet.getLastColumn());
+  const current = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) { return String(h || "").trim(); });
+  const missing = headers.filter(function (h) { return current.indexOf(h) === -1; });
+  if (!missing.length) return current;
+  const start = current.filter(Boolean).length ? lastCol + 1 : 1;
+  sheet.getRange(1, start, 1, missing.length).setValues([missing]).setFontWeight("bold");
+  sheet.setFrozenRows(1);
+  return sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(function (h) { return String(h || "").trim(); });
+}
+
+/** Reads a tab into objects keyed by header text, so column order never matters. */
+function readAgentSheet(sheet) {
+  if (!sheet) return [];
+  const rows = sheet.getDataRange().getValues();
+  if (rows.length <= 1) return [];
+  const headers = rows[0].map(function (h) { return String(h || "").trim(); });
+  const out = [];
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r.some(function (v) { return v !== "" && v != null; })) continue;
+    const obj = {};
+    headers.forEach(function (h, c) {
+      if (h) obj[h] = agentCell(r[c]);
+    });
+    out.push(obj);
+  }
+  return out;
+}
+
+function agentCell(v) {
+  if (v instanceof Date) {
+    const tz = Session.getScriptTimeZone();
+    const hasTime = v.getHours() || v.getMinutes();
+    return Utilities.formatDate(v, tz, hasTime ? "yyyy-MM-dd HH:mm" : "yyyy-MM-dd");
+  }
+  if (v == null) return "";
+  return typeof v === "number" ? v : String(v);
+}
+
+function parseLooseDate(v) {
+  if (v instanceof Date) return v;
+  const s = String(v || "").trim();
+  if (!s) return null;
+  const d = new Date(s.replace(" ", "T"));
+  return isNaN(d.getTime()) ? null : d;
+}
+
+function filterRecentRuns(runs) {
+  const cutoff = Date.now() - AGENT_RUN_RETENTION_DAYS * 86400000;
+  return runs.filter(function (r) {
+    const d = parseLooseDate(r["Started At"]);
+    return !d || d.getTime() >= cutoff;
+  });
+}
+
+/** Updates review fields on one agent row, found by its key. Never touches agent-owned columns. */
+function markAgentRow(ss, sheetName, key, fields) {
+  const rule = AGENT_WRITABLE[sheetName];
+  if (!rule) return { status: "error", message: "Sheet not writable: " + sheetName };
+  if (!key) return { status: "error", message: "Missing key" };
+  const sheet = ss.getSheetByName(sheetName);
+  if (!sheet) return { status: "error", message: "Missing tab: " + sheetName };
+  const headers = ensureHeaders(sheet, rule.fields.concat([rule.key]));
+  const keyCol = headers.indexOf(rule.key);
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return { status: "error", message: "Row not found" };
+  const keys = sheet.getRange(2, keyCol + 1, lastRow - 1, 1).getValues();
+  let rowNum = -1;
+  for (let i = 0; i < keys.length; i++) {
+    if (String(keys[i][0]).trim() === String(key).trim()) { rowNum = i + 2; break; }
+  }
+  if (rowNum === -1) return { status: "error", message: "Row not found: " + key };
+  Object.keys(fields || {}).forEach(function (name) {
+    if (rule.fields.indexOf(name) === -1) return; // ignore anything the app does not own
+    const col = headers.indexOf(name);
+    if (col === -1) return;
+    const cell = sheet.getRange(rowNum, col + 1);
+    cell.setNumberFormat("@");
+    cell.setValue(safeText(fields[name]));
+  });
+  return { status: "success" };
+}
+
+/** Deletes Agent_Runs rows whose Started At is older than 60 days. */
+function pruneAgentRuns() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEETS.AGENT_RUNS);
+  if (!sheet || sheet.getLastRow() < 2) return;
+  const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(function (h) { return String(h).trim(); });
+  const col = headers.indexOf("Started At");
+  if (col === -1) return;
+  const cutoff = Date.now() - AGENT_RUN_RETENTION_DAYS * 86400000;
+  const values = sheet.getRange(2, col + 1, sheet.getLastRow() - 1, 1).getValues();
+  for (let i = values.length - 1; i >= 0; i--) {
+    const d = parseLooseDate(values[i][0]);
+    if (d && d.getTime() < cutoff) sheet.deleteRow(i + 2);
+  }
+}
+
+/** Run once: prunes Agent_Runs every night around 3 AM. */
+function installAgentRunsPruneTrigger() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === "pruneAgentRuns") ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger("pruneAgentRuns").timeBased().everyDays(1).atHour(3).create();
 }

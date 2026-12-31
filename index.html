@@ -20,6 +20,7 @@
   <link rel="stylesheet" href="styles.css" />
   <script src="vendor/chart.umd.min.js" defer></script>
   <script src="app.js" defer></script>
+  <script src="agent.js" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -35,6 +36,7 @@
       <nav class="desktop-nav" aria-label="Primary navigation">
         <button type="button" class="nav-btn active" data-view="tracker">Tracker</button>
         <button type="button" class="nav-btn" data-view="stats">Stats</button>
+        <button type="button" class="nav-btn" data-view="agent">Agent<span class="nav-count hidden" id="agentNavCount"></span></button>
         <button type="button" class="nav-btn" data-view="profile">Profile</button>
       </nav>
 
@@ -311,6 +313,60 @@
       </section>
     </section>
 
+    <!-- AGENT VIEW -->
+    <section id="view-agent" class="view agent-view">
+      <div class="agent-strip" id="agentStrip"></div>
+      <div class="agent-tabs-row">
+        <div class="seg" role="tablist" aria-label="Agent sections" id="agentTabs">
+          <button type="button" class="seg-btn active" data-agent-tab="jobs" role="tab" aria-selected="true">Jobs <span class="seg-count" id="agentJobsCount"></span></button>
+          <button type="button" class="seg-btn" data-agent-tab="replies" role="tab" aria-selected="false">Replies <span class="seg-count" id="agentRepliesCount"></span></button>
+          <button type="button" class="seg-btn" data-agent-tab="runs" role="tab" aria-selected="false">Run Log</button>
+        </div>
+      </div>
+
+      <div class="agent-panel" id="agentPanel-jobs">
+        <div class="toolbar agent-toolbar">
+          <div class="search-wrap">
+            <svg class="i search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+            <input type="search" id="agentJobSearch" class="input search-input" placeholder="Search company, role, tech stack, location" aria-label="Search discovered jobs" />
+          </div>
+          <div class="filters-row">
+            <div class="c-select filter-select" id="agentJobStatus"></div>
+            <div class="c-select filter-select" id="agentJobPlatform"></div>
+            <div class="c-select filter-select" id="agentJobSort"></div>
+            <label class="ctc-filter">
+              <span>Min CTC</span>
+              <input type="number" id="agentMinCtc" class="input input-sm" min="0" max="500" step="1" placeholder="LPA" aria-label="Minimum CTC in LPA" />
+            </label>
+          </div>
+        </div>
+        <div class="results-meta"><span id="agentJobsMeta"></span></div>
+        <div class="agent-list" id="agentJobsList" aria-live="polite"></div>
+      </div>
+
+      <div class="agent-panel hidden" id="agentPanel-replies">
+        <div class="toolbar agent-toolbar">
+          <div class="filters-row">
+            <div class="c-select filter-select" id="agentReplyStatus"></div>
+            <div class="c-select filter-select" id="agentReplySource"></div>
+          </div>
+        </div>
+        <div class="results-meta"><span id="agentRepliesMeta"></span></div>
+        <div class="agent-list" id="agentRepliesList" aria-live="polite"></div>
+      </div>
+
+      <div class="agent-panel hidden" id="agentPanel-runs">
+        <div class="toolbar agent-toolbar">
+          <div class="filters-row">
+            <div class="c-select filter-select" id="agentRunTask"></div>
+            <div class="c-select filter-select" id="agentRunStatus"></div>
+          </div>
+        </div>
+        <div class="results-meta"><span id="agentRunsMeta"></span></div>
+        <div id="agentRunsBox"></div>
+      </div>
+    </section>
+
     <!-- PROFILE VIEW -->
     <section id="view-profile" class="view profile-view">
       <div class="profile-panel">
@@ -436,6 +492,10 @@
     </button>
     <button type="button" class="mobile-nav-btn mobile-add" id="mobileAddBtn" aria-label="Add application">
       <svg class="i" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-view="agent">
+      <svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4M9 12h.01M15 12h.01M9 16h6"/></svg>
+      <span>Agent</span>
     </button>
     <button type="button" class="mobile-nav-btn" data-view="profile">
       <svg class="i" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
@@ -664,7 +724,7 @@
           <div><dt><kbd>/</kbd></dt><dd>Focus search</dd></div>
           <div><dt><kbd>N</kbd></dt><dd>Add a new application</dd></div>
           <div><dt><kbd>B</kbd></dt><dd>Switch between table and board</dd></div>
-          <div><dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Tracker, Stats, Profile</dd></div>
+          <div><dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></dt><dd>Tracker, Stats, Agent, Profile</dd></div>
           <div><dt><kbd>Esc</kbd></dt><dd>Close menus and dialogs, clear search or selection</dd></div>
           <div><dt><kbd>?</kbd></dt><dd>Show this list</dd></div>
         </dl>

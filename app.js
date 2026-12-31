@@ -8,7 +8,9 @@ const SYNC_URL_KEY = "job_tracker_sync_url";
 const SYNC_TOKEN_KEY = "job_tracker_sync_token";
 const PENDING_KEY = "job_tracker_pending_push";
 const THEME_KEY = "job_tracker_theme";
-// Optional: paste your deployed Apps Script Web App URL here so all devices auto-connect on Vercel
+const MODE_KEY = "job_tracker_mode";
+
+// Optional: paste your deployed Apps Script Web App URL (ending in /exec) so every device auto-connects.
 const DEFAULT_SYNC_URL = "https://script.google.com/macros/s/AKfycbzshGygnk0kjK8GPw2bZ9suKO5Nar6Eimu9Ggrp5PkPzRzdbZgGMM8krKgCaWIPKmX2pQ/exec";
 
 const DEFAULT_STAGES = [
@@ -511,6 +513,7 @@ function applyTheme(theme) {
   $("themeToggleBtn")?.setAttribute("aria-label", t === "dark" ? "Switch to light theme" : "Switch to dark theme");
   $("themeToggleBtn")?.setAttribute("title", t === "dark" ? "Light theme" : "Dark theme");
   if (currentView === "stats") renderStats();
+  if (currentView === "agent" && typeof renderAgent === "function") renderAgent();
 }
 
 function toggleTheme() {
@@ -2566,6 +2569,7 @@ function switchView(view) {
   document.querySelectorAll("[data-view]").forEach((btn) => btn.classList.toggle("active", btn.dataset.view === view));
   closeSelect(false);
   if (view === "stats") renderStats();
+  if (view === "agent" && typeof renderAgent === "function") renderAgent();
   if (view === "profile") {
     renderProfile();
     renderPrefs();
@@ -3218,8 +3222,8 @@ document.addEventListener("DOMContentLoaded", () => {
     } else if (k === "?") {
       e.preventDefault();
       openModal("shortcutsModal");
-    } else if (k === "1" || k === "2" || k === "3") {
-      switchView(["tracker", "stats", "profile"][Number(k) - 1]);
+    } else if (k === "1" || k === "2" || k === "3" || k === "4") {
+      switchView(["tracker", "stats", "agent", "profile"][Number(k) - 1]);
     }
   });
 });
